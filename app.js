@@ -1,22 +1,23 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.4.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.5.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
   const I = {
     bulb: icon('<path d="M9 18h6M10 21h4M8.5 15c-1.6-1.2-2.8-3-2.8-5.300a6.300 6.300 0 0 1 12.600 0c0 2.300-1.200 4.100-2.800 5.300z"/>'), power: icon('<path d="M12 3v9M6.500 6.500a8 8 0 1 0 11 0"/>'), plus: icon('<path d="M12 5v14M5 12h14"/>'),
-    scene: icon('<circle cx="9" cy="9" r="5.500"/><circle cx="15" cy="15" r="5.500"/>'), clock: icon('<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3 2"/>'), gear: icon('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.200"/><circle cx="9" cy="17" r="2.200"/>'), pen: icon('<path d="M4 20l1-4L16.500 4.500a2.100 2.100 0 0 1 3 3L8 19z"/>'), link: icon('<path d="M7 7l10 10-5 4V3l5 4L7 17"/>'), wifi: icon('<path d="M3 9.500a13 13 0 0 1 18 0M6.200 13a8.500 8.500 0 0 1 11.600 0M9.300 16.300a4 4 0 0 1 5.400 0"/><circle cx="12" cy="19.300" r=".6"/>'), x: icon('<path d="M6 6l12 12M18 6L6 18"/>')
+    scene: icon('<circle cx="9" cy="9" r="5.500"/><circle cx="15" cy="15" r="5.500"/>'), clock: icon('<circle cx="12" cy="12" r="8.500"/><path d="M12 7v5l3 2"/>'), gear: icon('<path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.200"/><circle cx="9" cy="17" r="2.200"/>'), pen: icon('<path d="M4 20l1-4L16.500 4.500a2.100 2.100 0 0 1 3 3L8 19z"/>'), link: icon('<path d="M7 7l10 10-5 4V3l5 4L7 17"/>'), wifi: icon('<path d="M3 9.500a13 13 0 0 1 18 0M6.200 13a8.500 8.500 0 0 1 11.600 0M9.300 16.300a4 4 0 0 1 5.400 0"/><circle cx="12" cy="19.300" r=".6"/>'), group: icon('<rect x="3.500" y="3.500" width="7" height="7" rx="2"/><rect x="13.500" y="3.500" width="7" height="7" rx="2"/><rect x="3.500" y="13.500" width="7" height="7" rx="2"/><rect x="13.500" y="13.500" width="7" height="7" rx="2"/>'), x: icon('<path d="M6 6l12 12M18 6L6 18"/>')
   };
   const esc = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`), css = c => `rgb(${c.join()})`;
   const START = [
     { id: 'd1', name: 'Meleg este', kind: 'still', all: { bri: 45, k: 2700 } }, { id: 'd2', name: 'Nappali fény', kind: 'still', all: { bri: 100, k: 5000 } },
     { id: 'd3', name: 'Éjjeli fény', kind: 'still', all: { bri: 3, rgb: [255, 90, 10] } }, { id: 'd4', name: 'Naplemente', kind: 'flow', colors: [[255, 80, 10], [255, 20, 60], [150, 20, 160], [255, 130, 20]], bri: 60, sec: 8, lag: 3 }
   ];
-  let store = { lamps: [], scenes: START };
+  let store = { lamps: [], scenes: START, groups: [] };
   try { const s = JSON.parse(localStorage.getItem(KEY)); if (s && Array.isArray(s.lamps) && Array.isArray(s.scenes)) store = s; } catch (e) { }
-  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) { toast('Nem sikerült elmenteni a telefonon.'); } };
+  store.groups = store.groups || [];
+  const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) { toast('Nem sikerült elmenteni.'); } };
 
   let lamps = [], tab = 'home', active = null, flow = null, sheet = null; const needPick = new Set();
   const byId = id => lamps.find(l => l.id === id), label = l => l.info.label || C.modelOf(l.info.name);
@@ -39,7 +40,7 @@
   const stuck = l => l.state !== 'ready' && (needPick.has(l.id) || !l.bid || l.fails > 2);
 
   // --- wifi (Govee-felhő) ---
-  const KEYNAME = 'govee-kulcs' + (demo ? '-proba' : ''); let cloud = null, wantBle = false, keyBad = false;
+  const KEYNAME = 'govee-kulcs' + (demo ? '-proba' : ''); let cloud = null, wantBle = null, keyBad = false;
   const WHY = { kulcs: 'a Govee nem fogadta el a kulcsot', sok: 'túl sok kérés, várj egy percet', nincs: 'nem érhető el wifin. Van alatta áram?', halozat: 'nincs internetkapcsolat', hiba: 'a Govee hibát jelzett' };
   function attach(l) { if (cloud && l.info.cloud) { l.net = new Net(cloud, l.info.cloud, () => sync(), e => { log(`${label(l)}: wifi, ${e.kind} ${e.message}`); if (e.kind === 'kulcs') { if (keyBad) return; keyBad = true; toast('A Govee nem fogadta el a kulcsot. Nézd meg a Beállításokban.'); } else toast(`${label(l)}: ${WHY[e.kind]}`); }); l.net.refresh(); } else l.net = null; }
   function setKey(k) { keyBad = false; cloud = k ? new Cloud(k, demo ? { fetch: window.simCloud = window.simCloud || SimCloud() } : {}) : null; lamps.forEach(attach); }
@@ -57,6 +58,7 @@
   // a Bluetooth-listából választott lámpa: meglévő, vagy egy eddig csak wifis lámpa párja
   function adopt(d) {
     let l = lamps.find(l => l.bid === d.id); if (l) return l;
+    l = lamps.find(l => l.info.name === d.name && stuck(l)); if (l) { l.info.ble = d.id; save(); return l; } // más eszközről áthozott lista: ott más volt az azonosítója
     const free = lamps.filter(l => !l.bid && l.info.cloud && l.info.cloud.sku === C.modelOf(d.name)); l = free.find(l => sameLamp(d.name, l.info.cloud)) || (free.length === 1 ? free[0] : null);
     if (l) { l.info.ble = d.id; l.info.name = d.name; save(); } return l;
   }
@@ -69,7 +71,7 @@
   }
   // egymás után kéri be az összes hiányzó lámpát; ha a böngésző közben új koppintást kér, a gomb onnan folytatja
   // wifi mellett a Bluetooth csak akkor kell, ha mozgó hangulat vagy időzítés kérte
-  const missing = () => hasBle ? lamps.filter(l => stuck(l) && (wantBle || !(l.net && l.net.state !== 'kulcs'))) : []; let joining = false;
+  const missing = () => hasBle ? lamps.filter(l => stuck(l) && ((wantBle && wantBle.has(l.id)) || !(l.net && l.net.state !== 'kulcs'))) : []; let joining = false;
   async function connectAll() {
     if (joining) return; joining = true; const todo = missing(), n = todo.length; let i = 0;
     for (const l of todo) {
@@ -78,7 +80,7 @@
       if (!d) { if (i < n) toast('Megállítva. A gombbal bármikor folytathatod.'); break; }
       const x = adopt(d); if (x) reopen(x); else toast('Ez a lámpa nincs a listádban, kihagytam.'); sync();
     }
-    joining = false; if (!missing().length) wantBle = false; sync(); if (!missing().length) toast('Kész, mindegyik csatlakozik.');
+    joining = false; if (!missing().length) wantBle = null; sync(); if (!missing().length) toast('Kész, mindegyik csatlakozik.');
   }
   async function add() {
     if (!hasBle) return settings();
@@ -93,19 +95,28 @@
     if (!lamps.length) return toast('Előbb adj hozzá egy lámpát.');
     lamps.forEach((l, n) => { const t = C.target(s, l.id, n); if (t) l.set(t); });
     if (s.kind === 'flow') {
-      if (lamps.some(l => l.state !== 'ready')) { wantBle = true; toast(hasBle ? 'A mozgó színekhez Bluetooth kell. Koppints a csatlakoztatás gombra.' : 'A mozgó színekhez Bluetooth kell, ezt iPhone-on a Bluefyban nyisd meg. Most az első színen áll.'); if (hasBle && tab !== 'home') { tab = 'home'; render(); } }
+      const far = lamps.filter((l, n) => { const t = C.trackOf(s, l.id, n); return t && t.colors.length > 1 && l.state !== 'ready'; });
+      if (far.length) { wantBle = new Set(far.map(l => l.id)); toast(hasBle ? 'A mozgó színekhez Bluetooth kell. Koppints a csatlakoztatás gombra.' : 'A mozgó színekhez Bluetooth kell, ezt iPhone-on a Bluefyban nyisd meg. Most az első színen áll.'); if (hasBle && tab !== 'home') { tab = 'home'; render(); } }
       const t0 = Date.now(); flow = setInterval(() => lamps.forEach((l, n) => {
-        if (l.state === 'ready' && !l.want.col && l.view.on) l.set({ rgb: C.flowColor(s, n, (Date.now() - t0) / 1000) });
+        const t = C.trackOf(s, l.id, n);
+        if (t && t.colors.length > 1 && l.state === 'ready' && !l.want.col && l.view.on) l.set({ rgb: C.trackColor(t, (Date.now() - t0) / 1000) });
       }), 150);
     }
     sync();
   }
-  const all = on => { stopFlow(); active = null; lamps.forEach(l => l.set({ on })); } ;
+  const all = on => { stopFlow(); active = null; lamps.forEach(l => l.set({ on })); };
+  // csoport: a tagjai együtt, kívülről úgy viselkedik, mint egy lámpa
+  const members = g => g.lamps.map(byId).filter(Boolean);
+  function groupView(g) {
+    const m = members(g), lit = m.filter(l => l.view.on), known = m.filter(l => l.view.known), from = lit.length ? lit : known, v = from.length ? from[0].view : { bri: 100 };
+    return { ...v, on: lit.length > 0, bri: from.length ? Math.round(from.reduce((a, l) => a + l.view.bri, 0) / from.length) : 100, known: known.length > 0, lit: lit.length };
+  }
+  function userGroup(g, p) { stopFlow(); active = null; members(g).forEach(l => l.set(p)); }
 
   // --- segédelemek ---
   const colorOf = v => v.rgb || [255, 200, 140];
   const paint = s => {
-    const c = s.kind === 'flow' ? s.colors : [...Object.values(s.lamps || {}), ...(s.all ? [s.all] : [])].filter(t => t.on !== false).map(t => t.k ? C.kelvinRgb(t.k) : t.rgb || [255, 255, 255]);
+    const c = s.kind === 'flow' ? (s.tracks ? Object.values(s.tracks).flatMap(t => t.colors).slice(0, 8) : s.colors) : [...Object.values(s.lamps || {}), ...(s.all ? [s.all] : [])].filter(t => t.on !== false).map(t => t.k ? C.kelvinRgb(t.k) : t.rgb || [255, 255, 255]);
     return !c.length ? '#5b6675' : c.length === 1 ? `linear-gradient(135deg, ${css(c[0].map(v => Math.round(v + (255 - v) * .5)))}, ${css(c[0])} 75%)` : `linear-gradient(100deg, ${c.map(css).join()})`;
   };
   function status(l) {
@@ -130,7 +141,7 @@
     const show = v => { val = v; const p = (v - min) / (max - min) * 100; i.style.width = p + '%'; b.style.left = Math.max(p, 4) + '%'; s.textContent = o.text(v); el.setAttribute('aria-valuenow', v); };
     const at = e => { const r = el.getBoundingClientRect(); return Math.round(C.clamp((e.clientX - r.left) / r.width, 0, 1) * (max - min) + min); };
     el.onpointerdown = e => { drag = { x: e.clientX, moved: false }; };
-    el.onpointermove = e => { if (!drag) return; if (!drag.moved && Math.abs(e.clientX - drag.x) < 5) return; if (!drag.moved) { drag.moved = true; try { el.setPointerCapture(e.pointerId); } catch (x) { } } show(at(e)); o.set(val); };
+    el.onpointermove = e => { if (drag && e.pointerType === 'mouse' && !e.buttons) drag = null; if (!drag) return; if (!drag.moved && Math.abs(e.clientX - drag.x) < 5) return; if (!drag.moved) { drag.moved = true; try { el.setPointerCapture(e.pointerId); } catch (x) { } } show(at(e)); o.set(val); };
     el.onpointerup = e => { if (!drag) return; drag = null; show(at(e)); o.set(val); }; el.onpointercancel = () => { drag = null; };
     el.onkeydown = e => { const d = { ArrowRight: 1, ArrowUp: 1, ArrowLeft: -1, ArrowDown: -1 }[e.key]; if (d) { e.preventDefault(); show(C.clamp(val + d * (max - min) / 20 | 0, min, max)); o.set(val); } };
     el.show = (v, fill) => { if (fill) el.style.setProperty('--fill', fill); if (!drag) show(v); }; return el;
@@ -162,14 +173,14 @@
   function render() {
     const p = $('#page'); cards = {};
     $('#tabs').innerHTML = [['home', 'Lámpák', I.bulb], ['scenes', 'Hangulatok', I.scene], ['timers', 'Időzítés', I.clock]].map(([k, n, i]) => `<button data-t="${k}" ${k === tab ? 'aria-current="page"' : ''}>${i}${n}</button>`).join('');
-    document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { tab = b.dataset.t; render(); scrollTo(0, 0); });
+    document.querySelectorAll('#tabs button').forEach(b => b.onclick = () => { if (sheet) closeSheet(); tab = b.dataset.t; render(); scrollTo(0, 0); });
     if (tab === 'home') home(p); if (tab === 'scenes') scenes(p); if (tab === 'timers') timers(p);
     if (demo) p.insertAdjacentHTML('afterbegin', `<div class="demo">Próbaüzem: szimulált lámpák. </div>`);
     sync();
   }
   function home(p) {
     p.innerHTML = head('Lámpák', '', `<button class="round" id="gear" aria-label="Beállítások">${I.gear}</button><button class="round" id="all" aria-label="Összes ki- vagy bekapcsolása">${I.power}</button>`)
-      + (lamps.length ? `<div class="chips">${store.scenes.map(s => `<button class="chip" data-s="${s.id}"><i style="background:${paint(s)}"></i>${esc(s.name)}</button>`).join('')}</div><div class="card join" id="join" hidden><span class="bulb">${I.link}</span><div class="grow"><p class="name"></p><p class="dim">Sorban felajánlja őket, neked csak rá kell bökni.</p></div><button class="btn">Összes csatlakoztatása</button></div><div class="grid" id="list"></div>`
+      + (lamps.length ? `<div class="chips">${store.scenes.map(s => `<button class="chip" data-s="${s.id}"><i style="background:${paint(s)}"></i>${esc(s.name)}</button>`).join('')}</div><div class="card join" id="join" hidden><span class="bulb">${I.link}</span><div class="grow"><p class="name"></p><p class="dim">Sorban felajánlja őket, neked csak rá kell bökni.</p></div><button class="btn">Összes csatlakoztatása</button></div><div id="gs"></div><div class="grid" id="list"></div>`
         : `<div class="card empty"><h2>Még nincs lámpa</h2><p class="dim">Wifin a Govee-fiókod lámpái egyszerre jönnek be, és nem kell őket csatlakoztatni.</p><button class="btn" id="wf">Beállítás wifin</button>${hasBle ? '<button class="btn alt" id="add2" style="margin-top:10px">Hozzáadás Bluetooth-on</button>' : ''}</div>`);
     if ($('#wf')) $('#wf').onclick = settings;
     $('#gear').onclick = settings; if ($('#join')) $('#join .btn').onclick = connectAll; if ($('#add2')) $('#add2').onclick = add; $('#all').hidden = !lamps.length; $('#all').onclick = () => all(!lamps.some(l => l.view.on));
@@ -181,7 +192,19 @@
       e.querySelector('.open').onclick = () => hasBle && !l.usable && !l.net && stuck(l) ? repick(l) : openLamp(l); sw.onclick = () => user(l, { on: !l.view.on }); sw.setAttribute('aria-label', label(l));
       cards[l.id] = { e, sw, sl, n: e.querySelector('.name'), s: e.querySelector('.dim') }; $('#list').append(e);
     });
-    if (lamps.length) { const b = document.createElement('button'); b.className = 'tile'; b.id = 'add'; b.innerHTML = I.plus + 'Új lámpa'; b.onclick = add; $('#list').append(b); }
+    const tile = (box, id, icon, text, f) => { const b = document.createElement('button'); b.className = 'tile'; b.id = id; b.innerHTML = icon + text; b.onclick = f; box.append(b); };
+    if (!lamps.length) return;
+    tile($('#list'), 'add', I.plus, 'Új lámpa', add);
+    if (!store.groups.length) { if (lamps.length > 1) tile($('#list'), 'addg', I.group, 'Új csoport', () => openGroup(null)); return; }
+    $('#gs').innerHTML = '<h2>Csoportok</h2><div class="grid"></div><h2>Lámpák</h2>'; const box = $('#gs .grid');
+    store.groups.forEach(g => {
+      const e = document.createElement('div'); e.className = 'card lamp';
+      e.innerHTML = `<div class="top"><span class="bulb">${I.group}</span><button class="switch" role="switch"></button></div><button class="open"><span class="name"></span><span class="dim"></span></button><div></div>`;
+      const sw = e.querySelector('.switch'), sl = slider(e.lastChild, { label: 'Fényerő, ' + g.name, text: v => v + '%', set: v => userGroup(g, { bri: v }) });
+      e.querySelector('.open').onclick = () => openGroup(g); sw.onclick = () => userGroup(g, { on: !groupView(g).on }); sw.setAttribute('aria-label', g.name);
+      cards['g:' + g.id] = { e, sw, sl, n: e.querySelector('.name'), s: e.querySelector('.dim') }; box.append(e);
+    });
+    tile(box, 'addg', I.group, 'Új csoport', () => openGroup(null));
   }
   function sync() { // csak a változó részeket frissíti, húzás közben sem rajzol újra
     if (tab === 'home') {
@@ -189,6 +212,7 @@
       const j = $('#join'), m = missing().length; if (j) { j.hidden = !m; j.querySelector('.name').textContent = m + (wantBle ? ' lámpa Bluetooth-ra vár' : ' lámpa nincs csatlakoztatva'); j.querySelector('.btn').textContent = joining ? 'Válaszd ki a listából…' : m === 1 ? 'Csatlakoztatás' : 'Összes csatlakoztatása'; j.querySelector('.btn').disabled = joining; }
       lamps.forEach(l => { const c = cards[l.id]; if (!c) return; const v = l.view, col = css(colorOf(v)); c.e.classList.toggle('lit', v.on); c.e.classList.toggle('away', !l.usable); c.e.classList.toggle('blind', !v.known); c.e.style.setProperty('--glow', col); c.n.textContent = label(l); const s = status(l); if (c.st !== s) c.s.innerHTML = c.st = s; c.sw.setAttribute('aria-checked', v.on); c.sl.show(v.bri, col); });
     }
+    if (tab === 'home') store.groups.forEach(g => { const c = cards['g:' + g.id]; if (!c) return; const v = groupView(g), m = members(g), col = css(colorOf(v)); c.e.classList.toggle('lit', v.on); c.e.classList.toggle('away', !m.some(l => l.usable)); c.e.classList.toggle('blind', !v.known); c.e.style.setProperty('--glow', col); c.n.textContent = g.name; c.s.textContent = `${m.length} lámpa, ${v.lit ? v.lit + ' világít' : 'kikapcsolva'}`; c.sw.setAttribute('aria-checked', v.on); c.sl.show(v.bri, col); });
     if (tab === 'timers' && !sheet) { const k = JSON.stringify(lamps.map(l => [l.slots, l.jobs.length, l.state])); if (k !== timerKey) { timerKey = k; timerList(); } }
     document.querySelectorAll('[data-s]').forEach(e => e.classList.toggle('active', e.dataset.s === active));
     if (sheet && sheet.sync) sheet.sync();
@@ -202,21 +226,23 @@
       if (k.length < lamps.length) toast('Csak az elérhető lámpák kerülnek bele.');
       editScene({ name: '', kind: 'still', lamps: Object.fromEntries(k.map(l => { const v = l.view; return [l.id, v.on ? { on: true, bri: v.bri, ...(v.k ? { k: v.k } : { rgb: colorOf(v) }) } : { on: false }]; })) });
     };
-    $('#newflow').onclick = () => editScene({ name: '', kind: 'flow', colors: [[255, 90, 0], [255, 0, 90]], bri: 60, sec: 6, lag: 2 });
+    $('#newflow').onclick = () => editScene({ name: '', kind: 'flow', colors: [[255, 90, 0], [255, 0, 90]], bri: 60, sec: 4, hold: 2, lag: 2 });
   }
 
   // --- lapok ---
   function openSheet(title, body, o = {}) {
-    sheet = o; const e = $('#sheet'); e.innerHTML = `<header><div><h1>${esc(title)}</h1></div><button class="round" id="close" aria-label="Bezárás">${I.x}</button></header>${body}`; e.setAttribute('aria-label', title); e.scrollTop = 0;
+    if (sheet && sheet.closed) sheet.closed();
+    sheet = o; document.body.classList.toggle('modal', !!o.modal); const e = $('#sheet'); e.innerHTML = `<header><div><h1>${esc(title)}</h1></div><button class="round" id="close" aria-label="Bezárás">${I.x}</button></header>${body}`; e.setAttribute('aria-label', title); e.scrollTop = 0;
     document.body.classList.add('open'); $('#close').onclick = closeSheet; return e;
   }
   function closeSheet() { const s = sheet; sheet = null; document.body.classList.remove('open'); if (document.activeElement) document.activeElement.blur(); if (s && s.closed) s.closed(); render(); }
   $('#shade').onclick = closeSheet; addEventListener('keydown', e => { if (e.key === 'Escape' && sheet) closeSheet(); });
 
   function settings() {
-    openSheet('Beállítások', `<label>Wifi</label><p class="dim">Kulcsot a Govee appban kérhetsz: profil, beállítások, „Apply for API Key”. E-mailben jön meg. Csak ezen a telefonon tárolom, és csak a Govee-nak küldöm el.</p>
+    openSheet('Beállítások', `<label>Wifi</label><p class="dim">Kulcsot a Govee appban kérhetsz: profil, beállítások, „Apply for API Key”. E-mailben jön meg. Csak ezen az eszközön tárolom, és csak a Govee-nak küldöm el.</p>
       <input type="password" id="key" placeholder="${cloud ? 'Kulcs elmentve. Csere: írd be az újat' : 'Govee API-kulcs'}" autocomplete="off" autocapitalize="off" spellcheck="false" aria-label="Govee API-kulcs"><button class="btn" id="ks">${cloud ? 'Lámpák újraolvasása' : 'Lámpák beolvasása'}</button><p class="dim" id="ki" role="status" style="margin-top:8px"></p>${cloud ? '<button class="btn del" id="kd" style="margin-top:0">Kulcs törlése</button>' : ''}
       <label>Megjelenés</label><div class="seg">${[['auto', 'Automatikus'], ['vilagos', 'Világos'], ['sotet', 'Sötét']].map(([k, n]) => `<button data-k="${k}">${n}</button>`).join('')}</div>
+      <label>Átvitel másik eszközre</label><p class="dim">A lámpák, csoportok és hangulatok eszközönként külön tárolódnak. Másold ki itt, küldd át magadnak, és ott illeszd be. A Govee-kulcs nincs benne.</p><div class="two"><button class="btn alt" id="ex">Másolás</button><button class="btn alt" id="im">Beillesztés</button></div><div id="ib" hidden><textarea id="it" rows="3" aria-label="Átviteli kód" placeholder="Ide illeszd be a kódot"></textarea><button class="btn" id="io">Betöltés</button></div>
       <label>Kapcsolati napló</label><div id="log">${esc(logs.slice().reverse().join('\n')) || 'Még üres.'}</div><button class="btn alt" id="cp">Napló másolása</button><p class="dim" style="margin-top:14px">Verzió: ${VERSION}</p>`);
     const show = () => document.querySelectorAll('[data-k]').forEach(b => b.setAttribute('aria-pressed', b.dataset.k === (localStorage.getItem('lampak-mod') || 'auto'))); show();
     document.querySelectorAll('[data-k]').forEach(b => b.onclick = () => { localStorage.setItem('lampak-mod', b.dataset.k); setTheme(); show(); });
@@ -230,7 +256,16 @@
         closeSheet(); toast(`${r.n} lámpa megy wifin.`);
       } catch (e) { log(`wifi beállítás: ${e.kind || ''} ${e.message}`); b.disabled = false; info.textContent = e.kind === 'kulcs' ? 'A Govee nem fogadta el ezt a kulcsot. Másold be újra, szóköz nélkül.' : 'Nem sikerült: ' + (WHY[e.kind] || 'ismeretlen hiba') + '.'; }
     };
-    if ($('#kd')) $('#kd').onclick = () => { if (!confirm('Törlöd a kulcsot erről a telefonról? A lámpák a listában maradnak.')) return; localStorage.removeItem(KEYNAME); setKey(null); closeSheet(); };
+    if ($('#kd')) $('#kd').onclick = () => { if (!confirm('Törlöd a kulcsot erről az eszközről? A lámpák a listában maradnak.')) return; localStorage.removeItem(KEYNAME); setKey(null); closeSheet(); };
+    const code = () => 'LAMPAK1:' + btoa(String.fromCharCode(...new TextEncoder().encode(JSON.stringify(store))));
+    $('#ex').onclick = async () => { try { await navigator.clipboard.writeText(code()); toast('Kimásolva. Küldd át, és a másik eszközön illeszd be.'); } catch (e) { $('#ib').hidden = false; $('#it').value = code(); $('#it').select(); toast('Másold ki kézzel a mezőből.'); } };
+    $('#im').onclick = () => { $('#ib').hidden = false; $('#it').value = ''; $('#it').focus(); };
+    $('#io').onclick = () => {
+      let d = null; try { d = C.clean(JSON.parse(new TextDecoder().decode(Uint8Array.from(atob(/LAMPAK1:([\w+/=]+)/.exec($('#it').value.replace(/\s/g, ''))[1]), c => c.charCodeAt(0))))); } catch (e) { }
+      if (!d) return toast('Ez a kód nem jó. Másold ki újra az egészet.');
+      if (!confirm(`Betöltöd? ${d.lamps.length} lámpa, ${d.groups.length} csoport, ${d.scenes.length} hangulat. Ez lecseréli, ami most ezen az eszközön van.`)) return;
+      store = d; save(); location.reload();
+    };
     $('#cp').onclick = async () => { try { await navigator.clipboard.writeText('Lámpák ' + VERSION + '\n' + navigator.userAgent + '\n' + logs.join('\n')); toast('Kimásolva.'); } catch (e) { toast('Nem sikerült. Jelöld ki kézzel a szöveget.'); } };
   }
   function openLamp(l, fresh) {
@@ -241,26 +276,63 @@
     e.querySelectorAll('.ideas button').forEach(b => b.onclick = () => { nm.value = b.textContent; named(nm.value); });
     if ($('#bt')) $('#bt').onclick = () => { closeSheet(); repick(l); };
     if ($('#copy')) $('#copy').onclick = () => { const v = l.view; stopFlow(); active = null; lamps.forEach(x => { if (x !== l) x.set({ on: true, bri: v.bri, ...(v.k ? { k: v.k } : { rgb: colorOf(v) }) }); }); toast('Átvitte a többi lámpa is.'); };
-    $('#rm').onclick = () => { if (!confirm(`Eltávolítod: ${label(l)}? A lámpa saját időzítései megmaradnak benne.`)) return; l.close(); lamps = lamps.filter(x => x !== l); store.lamps = store.lamps.filter(x => x.id !== l.id); save(); closeSheet(); };
+    $('#rm').onclick = () => { if (!confirm(`Eltávolítod: ${label(l)}? A lámpa saját időzítései megmaradnak benne.`)) return; l.close(); lamps = lamps.filter(x => x !== l); store.lamps = store.lamps.filter(x => x.id !== l.id); store.groups.forEach(g => { g.lamps = g.lamps.filter(i => i !== l.id); }); store.groups = store.groups.filter(g => g.lamps.length); save(); closeSheet(); };
   }
 
+  function openGroup(g) {
+    const isNew = !g, d = g || { id: 'g' + Date.now(), name: '', lamps: [] };
+    const e = openSheet(isNew ? 'Új csoport' : d.name, `<div class="rename">${I.pen}<input type="text" id="nm" maxlength="24" placeholder="Például: Nappali" aria-label="A csoport neve" enterkeyhint="done"></div><label>Lámpák a csoportban</label><div>${lamps.map(l => `<button class="pick" data-l="${esc(l.id)}">${esc(label(l))}</button>`).join('')}</div>${isNew ? '<button class="btn" id="ok">Létrehozás</button>' : '<div id="pk"></div><button class="btn del" id="rm">Csoport törlése</button>'}`);
+    const nm = $('#nm'); nm.value = d.name; nm.onkeydown = ev => { if (ev.key === 'Enter') nm.blur(); };
+    nm.oninput = () => { const n = nm.value.trim(); if (!n) return; d.name = n; if (!isNew) { save(); e.querySelector('h1').textContent = n; sync(); } };
+    const picks = e.querySelectorAll('[data-l]'), show = () => picks.forEach(b => b.setAttribute('aria-pressed', d.lamps.includes(b.dataset.l))); show();
+    picks.forEach(b => b.onclick = () => { const i = b.dataset.l, has = d.lamps.includes(i); if (has && !isNew && d.lamps.length === 1) return toast('Legalább egy lámpa kell bele.'); d.lamps = has ? d.lamps.filter(x => x !== i) : [...d.lamps, i]; if (!isNew) { save(); sync(); } show(); });
+    if (isNew) $('#ok').onclick = () => { d.name = nm.value.trim(); if (!d.name) { nm.focus(); return toast('Adj neki nevet.'); } if (!d.lamps.length) return toast('Válassz legalább egy lámpát.'); store.groups.push(d); save(); closeSheet(); toast('Kész: ' + d.name); };
+    else { sheet.sync = picker($('#pk'), () => groupView(d), p => userGroup(d, p)); $('#rm').onclick = () => { if (!confirm(`Törlöd a csoportot: ${d.name}? A lámpák megmaradnak.`)) return; store.groups = store.groups.filter(x => x !== d); save(); closeSheet(); }; }
+  }
   function editScene(src) {
     const s = JSON.parse(JSON.stringify(src)); s.kind = s.kind || 'still'; let sel = null;
     if (s.all) { s.lamps = Object.fromEntries(lamps.map(l => [l.id, (s.lamps && s.lamps[l.id]) || { on: true, ...s.all }])); }
     const isNew = !s.id, flowing = s.kind === 'flow';
-    openSheet(isNew ? 'Új hangulat' : 'Hangulat szerkesztése', `<label>Név</label><input type="text" id="nm" maxlength="24" placeholder="Például: Filmezés"><div id="ed"></div><div class="two"><button class="btn alt" id="try">Kipróbálom</button><button class="btn" id="ok">Mentés</button></div>${isNew ? '' : '<button class="btn del" id="rm">Hangulat törlése</button>'}`);
+    openSheet(isNew ? 'Új hangulat' : 'Hangulat szerkesztése', `<label>Név</label><input type="text" id="nm" maxlength="24" placeholder="Például: Filmezés"><div id="ed"></div><div class="two"><button class="btn alt" id="try">Kipróbálom</button><button class="btn" id="ok">Mentés</button></div>${isNew ? '' : '<button class="btn del" id="rm">Hangulat törlése</button>'}`, { modal: true });
     $('#nm').value = s.name; $('#nm').oninput = () => { s.name = $('#nm').value; }; const ed = $('#ed');
-    function drawFlow() {
-      ed.innerHTML = `<label>Színek sorrendben (koppints rá a módosításhoz)</label><div class="dots" style="justify-content:flex-start;margin-top:0">${s.colors.map((c, i) => `<button class="dot ${i === sel ? 'sel' : ''}" data-i="${i}" style="background:${css(c)}" aria-label="${i + 1}. szín"></button>`).join('')}${s.colors.length < 8 ? '<button class="dot add" aria-label="Új szín">+</button>' : ''}</div><div id="pk"></div>${sel !== null && s.colors.length > 2 ? '<button class="btn del" id="dc">Szín törlése</button>' : ''}
-        <label>Egy színváltás ideje</label><div id="sec"></div><label>Fényerő</label><div id="bri"></div><label>Csúsztatás: ennyivel később követi minden lámpa az előzőt</label><div id="lag"></div><p class="dim" style="margin-top:12px">A mozgó hangulat addig fut, amíg az app nyitva van. Utána a lámpa az utolsó színen marad.</p>`;
-      ed.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { sel = sel === +b.dataset.i ? null : +b.dataset.i; drawFlow(); });
-      const a = ed.querySelector('.add'); if (a) a.onclick = () => { s.colors.push([255, 255, 255]); sel = s.colors.length - 1; drawFlow(); };
-      if (sel !== null) picker($('#pk'), () => ({ rgb: s.colors[sel] }), p => { s.colors[sel] = p.rgb; ed.querySelector('.dot.sel').style.background = css(p.rgb); }, true);
-      if ($('#dc')) $('#dc').onclick = () => { s.colors.splice(sel, 1); sel = null; drawFlow(); };
-      slider($('#sec'), { label: 'Színváltás ideje', range: [2, 60], text: v => v + ' mp', set: v => { s.sec = v; } }).show(s.sec); slider($('#bri'), { label: 'Fényerő', text: v => v + '%', set: v => { s.bri = v; } }).show(s.bri);
-      if (s.lag === undefined) s.lag = s.shift ? s.sec : 0; delete s.shift;
-      slider($('#lag'), { label: 'Csúsztatás lámpánként', range: [0, 40], text: v => v ? String(v / 2).replace('.', ',') + ' mp' : 'Együtt', set: v => { s.lag = v / 2; } }).show(Math.min(40, Math.round(s.lag * 2)));
+    // közös átmenet minden lámpának, vagy lámpánként külön sáv; az idővonal mindkettőnél élőben mutatja
+    const sec = (v, zero) => v ? String(v).replace('.', ',') + ' mp' : zero; let own = null;
+    function preview() {
+      const box = $('#pv'); if (!box || sheet === null) return; const tr = lamps.map((l, n) => C.trackOf(s, l.id, n)), T = C.clamp(Math.max(4, ...tr.filter(Boolean).map(t => C.stepOf(t) * t.colors.length)), 4, 120);
+      box.innerHTML = lamps.map((l, n) => { const t = tr[n], stops = t ? Array.from({ length: 49 }, (_, i) => css(C.trackColor(t, i / 48 * T))).join() : ''; return `<button class="strip" data-p="${esc(l.id)}" aria-pressed="${!!s.tracks && own === l.id}" ${s.tracks ? '' : 'tabindex="-1"'}><i></i><span>${esc(label(l))}</span><em style="background:${t ? `linear-gradient(90deg, ${stops})` : 'var(--line)'}">${t ? '<b></b>' : 'kihagyva'}</em></button>`; }).join('') + `<p class="dim">Az idővonal ${sec(Math.round(T * 10) / 10)} hosszú${s.tracks ? '. Koppints egy lámpára a szerkesztéshez.' : '.'}</p>`;
+      box.querySelectorAll('.strip').forEach(b => { if (s.tracks) b.onclick = () => { own = own === b.dataset.p ? null : b.dataset.p; sel = null; drawFlow(); }; }); preview.T = T; preview.tr = tr;
     }
+    function play() { const box = $('#pv'); if (!box || !preview.tr) return; const t = (Date.now() - born) / 1000; box.querySelectorAll('.strip').forEach((b, n) => { const tr = preview.tr[n]; b.firstChild.style.background = tr ? css(C.trackColor(tr, t)) : 'var(--off)'; const h = b.querySelector('em b'); if (h) h.style.left = (t % preview.T) / preview.T * 100 + '%'; }); }
+    const born = Date.now(); if (flowing) { const pv = setInterval(play, 100); sheet.closed = () => clearInterval(pv); }
+    // egy sáv szerkesztője: t a módosított objektum
+    function trackUI(box, t, last) {
+      box.innerHTML = `<label>Színek sorrendben (koppints rá a módosításhoz)</label><div class="dots" style="justify-content:flex-start;margin-top:0">${t.colors.map((c, i) => `<button class="dot ${i === sel ? 'sel' : ''}" data-i="${i}" style="background:${css(c)}" aria-label="${i + 1}. szín"></button>`).join('')}${t.colors.length < 8 ? '<button class="dot add" aria-label="Új szín">+</button>' : ''}</div><div class="pk"></div>${sel !== null && t.colors.length > 1 ? '<button class="btn del dc">Szín törlése</button>' : ''}
+        ${t.colors.length > 1 ? '<label>Átúszás a következő színbe</label><div class="v1"></div><label>Kitartás egy színen</label><div class="v2"></div>' : '<p class="dim" style="margin-top:10px">Egy színnel állandó fény. Adj hozzá még egyet, és átúszik közöttük.</p>'}<label>Fényerő</label><div class="v3"></div>${t.colors.length > 1 ? `<label>${last.text}</label><div class="v4"></div>` : ''}`;
+      const redo = () => { trackUI(box, t, last); preview(); }, q = c => box.querySelector(c);
+      box.querySelectorAll('[data-i]').forEach(b => b.onclick = () => { sel = sel === +b.dataset.i ? null : +b.dataset.i; redo(); });
+      if (q('.add')) q('.add').onclick = () => { t.colors.push([255, 255, 255]); sel = t.colors.length - 1; redo(); };
+      if (sel !== null && t.colors[sel]) picker(q('.pk'), () => ({ rgb: t.colors[sel] }), p => { t.colors[sel] = p.rgb; q('.dot.sel').style.background = css(p.rgb); preview(); }, true);
+      if (q('.dc')) q('.dc').onclick = () => { t.colors.splice(sel, 1); sel = null; redo(); };
+      const half = (el, name, get, set, max, zero) => { if (el) slider(el, { label: name, range: [0, max * 2], text: v => sec(v / 2, zero), set: v => { set(v / 2); preview(); } }).show(Math.min(max * 2, Math.round((get || 0) * 2))); };
+      half(q('.v1'), 'Átúszás ideje', t.sec, v => { t.sec = v; }, 30, 'Ugrás'); half(q('.v2'), 'Kitartás ideje', t.hold, v => { t.hold = v; }, 30, 'Nincs');
+      slider(q('.v3'), { label: 'Fényerő', text: v => v + '%', set: v => { t.bri = v; } }).show(t.bri); half(q('.v4'), last.text, t[last.key], v => { t[last.key] = v; }, 30, last.zero);
+    }
+    function drawFlow() {
+      if (s.lag === undefined) s.lag = s.shift ? s.sec : 0; delete s.shift; const per = !!s.tracks, copy = t => JSON.parse(JSON.stringify(t));
+      ed.innerHTML = `<label>Átmenet</label><div class="seg"><button data-v="" aria-pressed="${!per}">Közös</button><button data-v="1" aria-pressed="${per}">Lámpánként</button></div><div id="pv"></div><div id="tu"></div><p class="dim" style="margin-top:14px">A mozgó hangulat addig fut, amíg az app nyitva van. Utána a lámpa az utolsó színen marad.</p>`;
+      ed.querySelectorAll('.seg [data-v]').forEach(b => b.onclick = () => {
+        const on = !!b.dataset.v; if (on === per) return; sel = null;
+        if (on) { s.tracks = kept || Object.fromEntries(lamps.map((l, n) => [l.id, copy(C.trackOf(s, l.id, n))])); own = lamps.length ? lamps[0].id : null; } else { kept = s.tracks; delete s.tracks; }
+        drawFlow();
+      });
+      preview(); play(); const tu = $('#tu'); if (!per) return trackUI(tu, s, { key: 'lag', text: 'Csúsztatás: ennyivel később követi minden lámpa az előzőt', zero: 'Együtt' });
+      const l = own && byId(own); if (!l) return; const t = s.tracks[own];
+      tu.innerHTML = `<div class="card sub"><div class="row"><p class="name grow">${esc(label(l))}</p><button class="switch" role="switch" aria-checked="${!!t}" aria-label="${esc(label(l))} részt vesz"></button></div><div class="ui"></div>${t && lamps.length > 1 ? `<label>Ennek a másolása ide</label><div class="cp"><button class="pick" data-c="">Mindegyikre</button>${store.groups.filter(g => g.lamps.some(i => i !== own)).map(g => `<button class="pick" data-c="${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>` : ''}</div>`;
+      tu.querySelector('.switch').onclick = () => { sel = null; if (t) delete s.tracks[own]; else { const x = Object.values(s.tracks)[0]; s.tracks[own] = x ? copy(x) : { colors: copy(s.colors), bri: s.bri, sec: s.sec, hold: s.hold || 0, delay: 0 }; } drawFlow(); };
+      if (t) trackUI(tu.querySelector('.ui'), t, { key: 'delay', text: 'Késleltetés: ennyivel később indul', zero: 'Nincs' });
+      tu.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { const g = store.groups.find(g => g.id === b.dataset.c), ids = g ? g.lamps : lamps.map(l => l.id); ids.forEach(i => { if (i !== own) s.tracks[i] = copy(t); }); preview(); toast('Átmásolva. A késleltetést lámpánként állíthatod.'); });
+    }
+    let kept = null;
     function drawStill() {
       s.lamps = s.lamps || {}; ed.innerHTML = '<label>Lámpák (koppints rá a szín és a fényerő állításához)</label>';
       lamps.forEach(l => {
@@ -281,6 +353,7 @@
     $('#try').onclick = () => run({ ...s, id: s.id || 'proba' });
     $('#ok').onclick = () => {
       s.name = $('#nm').value.trim(); if (!s.name) { $('#nm').focus(); return toast('Adj neki nevet.'); }
+      if (flowing && s.tracks && !Object.keys(s.tracks).length) return toast('Legalább egy lámpa vegyen részt benne.');
       if (s.all) delete s.lamps; else if (!flowing && !Object.keys(s.lamps).length) return toast('Legalább egy lámpát állíts be.');
       if (isNew) { s.id = 's' + Date.now(); store.scenes.unshift(s); } else store.scenes[store.scenes.findIndex(x => x.id === s.id)] = s;
       save(); closeSheet(); toast('Elmentve: ' + s.name);
@@ -307,7 +380,7 @@
     if (!g.length && away.length < lamps.length) b.innerHTML = '<div class="card empty"><h2>Nincs időzítés</h2><p class="dim">A lámpa a beállított időben magától kapcsol, a legutóbbi színével és fényerejével.</p></div>';
     if (g.length) b.insertAdjacentHTML('beforeend', '<p class="dim" style="margin-bottom:10px">A lámpa a saját óráját követi. Ha áram nélkül volt, vagy óraátállítás történt, nyisd meg egyszer a Govee appban, az állítja be az óráját.</p>');
     if (away.length) b.insertAdjacentHTML('beforeend', `<p class="dim">Az időzítést a lámpák Bluetooth-on adják át. Még nem tudom, mi van ezekben: ${away.map(l => esc(label(l))).join(', ')}.</p>${hasBle && away.some(stuck) ? '<button class="btn alt" id="tj">Csatlakoztatás Bluetooth-on</button>' : ''}`);
-    if ($('#tj')) $('#tj').onclick = () => { wantBle = true; connectAll(); };
+    if ($('#tj')) $('#tj').onclick = () => { wantBle = new Set(lamps.map(l => l.id)); connectAll(); };
   }
   function editTimer(g) {
     const t = g ? { ...g.t } : { enabled: true, on: true, h: 7, m: 0, days: 31 }, on = new Set(g ? g.at.map(a => a.l.id) : lamps.filter(l => l.slots).map(l => l.id));

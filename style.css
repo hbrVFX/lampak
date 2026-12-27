@@ -103,3 +103,34 @@ button.dot { position: relative; }
 button.dot::after { content: ""; position: absolute; inset: -3px; }
 #log { max-height: 220px; overflow: auto; background: var(--bg); border-radius: 12px; padding: 10px 12px; font: 12px/1.5 ui-monospace, Consolas, monospace; white-space: pre-wrap; -webkit-user-select: text; user-select: text; }
 .blind .slider > * { display: none; }
+
+/* idővonal és lámpánkénti sávok */
+.strip { display: grid; grid-template-columns: 22px minmax(70px, 28%) 1fr; align-items: center; gap: 10px; width: 100%; min-height: 44px; padding: 4px 8px; border-radius: 14px; border: 1px solid transparent; text-align: left; }
+.strip[aria-pressed=true] { border-color: var(--main); background: var(--soft); }
+.strip i { width: 22px; height: 22px; border-radius: 50%; border: 1px solid var(--edge); } .strip span { font-size: 14px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.strip em { position: relative; height: 26px; border-radius: 9px; overflow: hidden; font-style: normal; font-size: 12px; line-height: 26px; text-align: center; color: var(--dim); } .strip b { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: #fff; box-shadow: 0 0 4px rgba(0, 0, 0, .7); }
+#pv { margin-top: 12px; } #pv > p { padding: 4px 8px; } .card.sub { background: var(--bg); box-shadow: none; margin: 10px 0 0; }
+#sheet textarea { width: 100%; margin-top: 12px; border: 1px solid var(--line); border-radius: 12px; padding: 10px 12px; background: var(--bg); color: inherit; font: 13px/1.4 ui-monospace, Consolas, monospace; -webkit-user-select: text; user-select: text; }
+.tile svg { stroke-width: 1.8; }
+
+/* számítógép: oldalsó menü, több oszlop, a lap jobb oldali panel */
+@media (min-width: 900px) {
+  main { max-width: none; margin: 0 0 0 232px; padding: 36px 40px 48px; transition: padding .25s; }
+  main > * { max-width: 1240px; }
+  h1 { font-size: 34px; } header { margin-bottom: 22px; }
+  .grid { grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 16px; }
+  .chips { flex-wrap: wrap; overflow: visible; margin: 0 0 20px; padding: 0; } .join { max-width: 620px; } .join .btn { width: auto; padding: 0 22px; } #tl { max-width: 720px; }
+  main > .btn { display: inline-block; width: auto; min-width: 230px; margin: 20px 12px 0 0; } .empty { max-width: 520px; } .empty .btn { width: 100%; }
+  #tabs { left: 16px; right: auto; top: 16px; bottom: 16px; width: 200px; margin: 0; padding: 22px 12px; flex-direction: column; justify-content: flex-start; gap: 6px; border-radius: 26px; }
+  #tabs::before { content: "Lámpák"; font-size: 20px; font-weight: 750; letter-spacing: -.02em; padding: 0 12px 16px; }
+  #tabs button { flex: none; height: 48px; display: flex; align-items: center; gap: 12px; padding: 0 12px; border-radius: 14px; font-size: 15px; text-align: left; } #tabs svg { margin: 0; }
+  #tabs button[aria-current=page] { background: var(--soft); color: var(--soft-ink); }
+  #sheet { inset: 16px 16px 16px auto; width: 430px; max-width: none; margin: 0; max-height: none; border: 1px solid var(--edge); border-radius: 26px; padding: 24px; box-shadow: 0 16px 50px rgba(10, 25, 55, .22); transform: translateX(110%); }
+  body.modal #sheet { width: 540px; }
+  body.open #shade { opacity: 0; pointer-events: none; } body.open.modal #shade { opacity: .7; pointer-events: auto; }
+  body.open:not(.modal) main { padding-right: 478px; }
+  #toast { bottom: 32px; }
+}
+@media (hover: hover) {
+  .lamp, .scene .go, .chip, .tile, .round, .btn { transition: border-color .2s, transform .15s, filter .2s; } .lamp:hover, .chip:hover, .scene .go:hover, .round:hover, .tile:hover { border-color: color-mix(in srgb, var(--main) 50%, var(--edge)); } .scene:hover .go, .chip:hover { transform: translateY(-2px); } .btn:hover { filter: brightness(1.07); } #tabs button:not([aria-current]):hover { color: var(--ink); }
+}

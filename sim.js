@@ -11,6 +11,7 @@
       send(op, m = {}) {
         const l = by(m.id);
         if (op === 'pick') { const x = lamps.find(x => !m.have.includes(x.id) && (!m.name || x.name === m.name) && (!m.sku || x.name.includes(m.sku))); if (x) picked.add(x.id); return Promise.resolve(x ? { id: x.id, name: x.name } : null); }
+        if (op === 'connect' && !l) later(() => cb({ ev: 'needpick', id: m.id }), 0);
         if (op === 'connect' && l) later(() => { if (o.forget && !picked.has(l.id)) return cb({ ev: 'needpick', id: l.id }); if (l.off) return cb({ ev: 'disconnected', id: l.id, why: 'nem található' }); l.up = true; cb({ ev: 'connected', id: l.id }); }, o.connect);
         if (op === 'disconnect' && l) l.up = false;
         if (op === 'write' && l && l.up && !l.off) {

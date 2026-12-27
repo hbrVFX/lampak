@@ -184,14 +184,42 @@
 
   // --- hangulatok ---
   // álló:  { id, name, kind:'still', all?:{on,bri,rgb|k}, lamps?:{ lampId:{on,bri,rgb|k} } }
-  // mozgó: { id, name, kind:'flow', colors:[[r,g,b]...], bri, sec, lag }  lag: ennyi mp-cel jár mindegyik lámpa az előző után
+  // mozgó: { id, name, kind:'flow', colors:[[r,g,b]...], bri, sec, hold, lag }  lag: ennyi mp-cel jár mindegyik lámpa az előző után
+  //        vagy lámpánként: { ..., tracks:{ lampId:{ colors, bri, sec, hold, delay } } }  akinek nincs sávja, ahhoz nem nyúl
+  // sáv: hold mp-ig áll egy színen, aztán sec mp alatt átúszik a következőbe; egy szín = állandó fény
   const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
-  function flowColor(s, n, sec) {
-    const L = s.colors.length, lag = s.lag !== undefined ? s.lag : s.shift ? s.sec : 0, p = (((sec - n * lag) / s.sec) % L + L) % L, i = Math.floor(p), t = p - i;
-    return mix(s.colors[i], s.colors[(i + 1) % L], t * t * (3 - 2 * t));
+  function trackOf(s, id, n) {
+    if (s.tracks) return s.tracks[id] || null;
+    const lag = s.lag !== undefined ? s.lag : s.shift ? s.sec : 0;
+    return { colors: s.colors, bri: s.bri, sec: s.sec, hold: s.hold || 0, delay: n * lag };
   }
-  const target = (s, id, n) => s.kind === 'flow' ? { on: true, bri: s.bri, rgb: flowColor(s, n, 0) } : (s.lamps && s.lamps[id]) || s.all || null;
+  const stepOf = t => Math.max(.2, t.sec + (t.hold || 0));
+  function trackColor(t, time) {
+    const L = t.colors.length; if (L < 2) return t.colors[0];
+    const step = stepOf(t), hold = t.hold || 0, p = (((time - (t.delay || 0)) / step) % L + L) % L, i = Math.floor(p) % L, x = (p - Math.floor(p)) * step, u = x < hold || !t.sec ? 0 : clamp((x - hold) / t.sec, 0, 1);
+    return mix(t.colors[i], t.colors[(i + 1) % L], u * u * (3 - 2 * u));
+  }
+  const flowColor = (s, n, sec) => trackColor(trackOf(s, null, n), sec);
+  function target(s, id, n) {
+    if (s.kind !== 'flow') return (s.lamps && s.lamps[id]) || s.all || null;
+    const t = trackOf(s, id, n); return t && { on: true, bri: t.bri, rgb: trackColor(t, 0) };
+  }
 
-  root.Core = { Lamp, merge, F, frame, hex, unhex, kelvinRgb, isGovee, modelOf, clamp, flowColor, target, sameCol };
+  // másik eszközről beillesztett adat: csak a várt mezők, a várt formában
+  function clean(o) {
+    const id = v => String(v).replace(/[^\w:.-]/g, '').slice(0, 60), str = v => String(v || '').slice(0, 30), num = (v, a, b, d) => Number.isFinite(+v) && v !== null ? clamp(+v, a, b) : d;
+    const rgb = c => Array.isArray(c) && c.length === 3 ? c.map(v => Math.round(num(v, 0, 255, 0))) : [255, 255, 255], cols = a => (Array.isArray(a) && a.length ? a.slice(0, 8) : [[255, 255, 255]]).map(rgb);
+    const light = t => t.on === false ? { on: false } : { on: true, bri: Math.round(num(t.bri, 1, 100, 100)), ...(t.k ? { k: Math.round(num(t.k, 2000, 9000, 2700)) } : { rgb: rgb(t.rgb) }) };
+    const track = t => ({ colors: cols(t.colors), bri: Math.round(num(t.bri, 1, 100, 60)), sec: num(t.sec, 0, 120, 5), hold: num(t.hold, 0, 120, 0), delay: num(t.delay, 0, 120, 0) });
+    const map = (m, f) => Object.fromEntries(Object.entries(m || {}).filter(([, v]) => v && typeof v === 'object').map(([k, v]) => [id(k), f(v)]));
+    if (!o || !Array.isArray(o.lamps) || !Array.isArray(o.scenes)) return null;
+    return {
+      lamps: o.lamps.filter(l => l && l.id).map(l => ({ id: id(l.id), name: id(l.name), label: str(l.label), ...(l.ble ? { ble: id(l.ble) } : {}), ...(l.cloud ? { cloud: { sku: id(l.cloud.sku), device: id(l.cloud.device) } } : {}) })),
+      scenes: o.scenes.filter(s => s && s.id).map(s => ({ id: id(s.id), name: str(s.name), ...(s.kind === 'flow' ? (({ delay, ...t }) => ({ kind: 'flow', ...t, lag: num(s.lag, 0, 120, s.shift ? t.sec : 0) }))(track(s)) : { kind: 'still' }), ...(s.kind === 'flow' && s.tracks ? { tracks: map(s.tracks, track) } : {}), ...(s.kind !== 'flow' && s.all ? { all: light(s.all) } : {}), ...(s.kind !== 'flow' && s.lamps ? { lamps: map(s.lamps, light) } : {}) })),
+      groups: (Array.isArray(o.groups) ? o.groups : []).filter(g => g && g.id && Array.isArray(g.lamps)).map(g => ({ id: id(g.id), name: str(g.name), lamps: g.lamps.map(id) }))
+    };
+  }
+
+  root.Core = { Lamp, merge, F, frame, hex, unhex, kelvinRgb, isGovee, modelOf, clamp, flowColor, trackOf, trackColor, stepOf, clean, target, sameCol };
   if (typeof module !== 'undefined') module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);
