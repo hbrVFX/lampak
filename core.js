@@ -193,6 +193,13 @@
     const lag = s.lag !== undefined ? s.lag : s.shift ? s.sec : 0;
     return { colors: s.colors, bri: s.bri, sec: s.sec, hold: s.hold || 0, delay: n * lag };
   }
+  // a tracks és a lamps kulcsa lehet csoport is ('g:' + csoport id): ezt bontja lámpákra; a lámpa saját beállítása erősebb a csoporténál
+  // csoportsáv: lag mp-cel jár a csoport minden tagja az előző után
+  function expand(s, groups) {
+    const key = s.kind === 'flow' ? 'tracks' : 'lamps', m = s[key]; if (!m || !Object.keys(m).some(k => k.startsWith('g:'))) return s;
+    const out = {}; (groups || []).forEach(g => { const t = m['g:' + g.id]; if (t) g.lamps.forEach((id, i) => { if (!out[id]) out[id] = key === 'tracks' ? { ...t, delay: (t.delay || 0) + i * (t.lag || 0) } : t; }); });
+    Object.keys(m).forEach(k => { if (!k.startsWith('g:')) out[k] = m[k]; }); return { ...s, [key]: out };
+  }
   const stepOf = t => Math.max(.2, t.sec + (t.hold || 0));
   function trackColor(t, time) {
     const L = t.colors.length; if (L < 2) return t.colors[0];
@@ -210,7 +217,7 @@
     const id = v => String(v).replace(/[^\w:.-]/g, '').slice(0, 60), str = v => String(v || '').slice(0, 30), num = (v, a, b, d) => Number.isFinite(+v) && v !== null ? clamp(+v, a, b) : d;
     const rgb = c => Array.isArray(c) && c.length === 3 ? c.map(v => Math.round(num(v, 0, 255, 0))) : [255, 255, 255], cols = a => (Array.isArray(a) && a.length ? a.slice(0, 8) : [[255, 255, 255]]).map(rgb);
     const light = t => t.on === false ? { on: false } : { on: true, bri: Math.round(num(t.bri, 1, 100, 100)), ...(t.k ? { k: Math.round(num(t.k, 2000, 9000, 2700)) } : { rgb: rgb(t.rgb) }) };
-    const track = t => ({ colors: cols(t.colors), bri: Math.round(num(t.bri, 1, 100, 60)), sec: num(t.sec, 0, 120, 5), hold: num(t.hold, 0, 120, 0), delay: num(t.delay, 0, 120, 0) });
+    const track = t => ({ colors: cols(t.colors), bri: Math.round(num(t.bri, 1, 100, 60)), sec: num(t.sec, 0, 120, 5), hold: num(t.hold, 0, 120, 0), delay: num(t.delay, 0, 120, 0), ...(t.lag ? { lag: num(t.lag, 0, 120, 0) } : {}) });
     const map = (m, f) => Object.fromEntries(Object.entries(m || {}).filter(([, v]) => v && typeof v === 'object').map(([k, v]) => [id(k), f(v)]));
     if (!o || !Array.isArray(o.lamps) || !Array.isArray(o.scenes)) return null;
     return {
@@ -220,6 +227,6 @@
     };
   }
 
-  root.Core = { Lamp, merge, F, frame, hex, unhex, kelvinRgb, isGovee, modelOf, clamp, flowColor, trackOf, trackColor, stepOf, clean, target, sameCol };
+  root.Core = { Lamp, merge, F, frame, hex, unhex, kelvinRgb, isGovee, modelOf, clamp, flowColor, trackOf, trackColor, expand, stepOf, clean, target, sameCol };
   if (typeof module !== 'undefined') module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);

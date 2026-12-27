@@ -1,7 +1,7 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.5.3', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.6.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -105,7 +105,7 @@
   }
   function stopFlow() { if (flow) clearInterval(flow); flow = null; }
   function run(s) {
-    stopFlow(); active = s.id;
+    stopFlow(); active = s.id; s = C.expand(s, store.groups);
     if (!lamps.length) return toast('Előbb adj hozzá egy lámpát.');
     lamps.forEach((l, n) => { const t = C.target(s, l.id, n); if (t) l.set(t); });
     if (s.kind === 'flow') {
@@ -124,6 +124,11 @@
   function groupView(g) {
     const m = members(g), lit = m.filter(l => l.view.on), known = m.filter(l => l.view.known), from = lit.length ? lit : known, v = from.length ? from[0].view : { bri: 100 };
     return { ...v, on: lit.length > 0, bri: from.length ? Math.round(from.reduce((a, l) => a + l.view.bri, 0) / from.length) : 100, known: known.length > 0, lit: lit.length };
+  }
+  // megszűnő csoport: a hangulatokban a tagjai megkapják, amit a csoport csinált
+  function dissolve(g) {
+    const k = 'g:' + g.id; store.scenes.forEach(s => ['tracks', 'lamps'].forEach(key => { const m = s[key]; if (!m || !m[k]) return; const full = C.expand({ kind: key === 'tracks' ? 'flow' : 'still', [key]: { [k]: m[k] } }, [g])[key]; delete m[k]; Object.keys(full).forEach(i => { if (!m[i] && byId(i)) m[i] = JSON.parse(JSON.stringify(full[i])); }); }));
+    store.groups = store.groups.filter(x => x !== g);
   }
   function userGroup(g, p) { stopFlow(); active = null; members(g).forEach(l => l.set(p)); }
 
@@ -290,7 +295,7 @@
     e.querySelectorAll('.ideas button').forEach(b => b.onclick = () => { nm.value = b.textContent; named(nm.value); });
     if ($('#bt')) $('#bt').onclick = () => { closeSheet(); repick(l); };
     if ($('#copy')) $('#copy').onclick = () => { const v = l.view; stopFlow(); active = null; lamps.forEach(x => { if (x !== l) x.set({ on: true, bri: v.bri, ...(v.k ? { k: v.k } : { rgb: colorOf(v) }) }); }); toast('Átvitte a többi lámpa is.'); };
-    $('#rm').onclick = () => { if (!confirm(`Eltávolítod: ${label(l)}? A lámpa saját időzítései megmaradnak benne.`)) return; l.close(); needPick.delete(l.id); lamps = lamps.filter(x => x !== l); store.lamps = store.lamps.filter(x => x.id !== l.id); store.groups.forEach(g => { g.lamps = g.lamps.filter(i => i !== l.id); }); store.groups = store.groups.filter(g => g.lamps.length); save(); closeSheet(); };
+    $('#rm').onclick = () => { if (!confirm(`Eltávolítod: ${label(l)}? A lámpa saját időzítései megmaradnak benne.`)) return; l.close(); needPick.delete(l.id); lamps = lamps.filter(x => x !== l); store.lamps = store.lamps.filter(x => x.id !== l.id); store.groups.forEach(g => { g.lamps = g.lamps.filter(i => i !== l.id); }); store.groups.filter(g => !g.lamps.length).forEach(dissolve); save(); closeSheet(); };
   }
 
   function openGroup(g) {
@@ -301,7 +306,7 @@
     const picks = e.querySelectorAll('[data-l]'), show = () => picks.forEach(b => b.setAttribute('aria-pressed', d.lamps.includes(b.dataset.l))); show();
     picks.forEach(b => b.onclick = () => { const i = b.dataset.l, has = d.lamps.includes(i); if (has && !isNew && d.lamps.length === 1) return toast('Legalább egy lámpa kell bele.'); d.lamps = has ? d.lamps.filter(x => x !== i) : [...d.lamps, i]; if (!isNew) { save(); sync(); } show(); });
     if (isNew) $('#ok').onclick = () => { d.name = nm.value.trim(); if (!d.name) { nm.focus(); return toast('Adj neki nevet.'); } if (!d.lamps.length) return toast('Válassz legalább egy lámpát.'); store.groups.push(d); save(); closeSheet(); toast('Kész: ' + d.name); };
-    else { sheet.sync = picker($('#pk'), () => groupView(d), p => userGroup(d, p)); $('#rm').onclick = () => { if (!confirm(`Törlöd a csoportot: ${d.name}? A lámpák megmaradnak.`)) return; store.groups = store.groups.filter(x => x !== d); save(); closeSheet(); }; }
+    else { sheet.sync = picker($('#pk'), () => groupView(d), p => userGroup(d, p)); $('#rm').onclick = () => { if (!confirm(`Törlöd a csoportot: ${d.name}? A lámpák megmaradnak.`)) return; dissolve(d); save(); closeSheet(); }; }
   }
   function editScene(src) {
     const s = JSON.parse(JSON.stringify(src)); s.kind = s.kind || 'still'; let sel = null;
@@ -309,11 +314,14 @@
     const isNew = !s.id, flowing = s.kind === 'flow';
     openSheet(isNew ? 'Új hangulat' : 'Hangulat szerkesztése', `<label>Név</label><input type="text" id="nm" maxlength="24" placeholder="Például: Filmezés"><div id="ed"></div><div class="two"><button class="btn alt" id="try">Kipróbálom</button><button class="btn" id="ok">Mentés</button></div>${isNew ? '' : '<button class="btn del" id="rm">Hangulat törlése</button>'}`, { modal: true });
     $('#nm').value = s.name; $('#nm').oninput = () => { s.name = $('#nm').value; }; const ed = $('#ed');
-    // közös átmenet minden lámpának, vagy lámpánként külön sáv; az idővonal mindkettőnél élőben mutatja
+    // közös átmenet, vagy csoportonként / lámpánként külön sáv; az idővonal mindegyiknél élőben mutatja
+    const gid = k => k && k.startsWith('g:') ? store.groups.find(g => 'g:' + g.id === k) : null, nameOf = k => { const g = gid(k); return g ? g.name : label(byId(k)); }, inGroup = id => store.groups.find(g => g.lamps.includes(id));
+    let mode = !s.tracks ? '' : Object.keys(s.tracks).some(k => k.startsWith('g:')) ? 'g' : 'l';
+    const units = () => mode === 'g' ? [...store.groups.map(g => 'g:' + g.id), ...lamps.filter(l => !inGroup(l.id) || s.tracks[l.id]).map(l => l.id)] : lamps.map(l => l.id);
     const sec = (v, zero) => v ? String(v).replace('.', ',') + ' mp' : zero; let own = null;
     function preview() {
-      const box = $('#pv'); if (!box || sheet === null) return; const tr = lamps.map((l, n) => C.trackOf(s, l.id, n)), T = C.clamp(Math.max(4, ...tr.filter(Boolean).map(t => C.stepOf(t) * t.colors.length)), 4, 120);
-      box.innerHTML = lamps.map((l, n) => { const t = tr[n], stops = t ? Array.from({ length: 49 }, (_, i) => css(C.trackColor(t, i / 48 * T))).join() : ''; return `<button class="strip" data-p="${esc(l.id)}" aria-pressed="${!!s.tracks && own === l.id}" ${s.tracks ? '' : 'tabindex="-1"'}><i></i><span>${esc(label(l))}</span><em style="background:${t ? `linear-gradient(90deg, ${stops})` : 'var(--line)'}">${t ? '<b></b>' : 'kihagyva'}</em></button>`; }).join('') + `<p class="dim">Az idővonal ${sec(Math.round(T * 10) / 10)} hosszú${s.tracks ? '. Koppints egy lámpára a szerkesztéshez.' : '.'}</p>`;
+      const box = $('#pv'); if (!box || sheet === null) return; const ks = units(), tr = ks.map((k, n) => C.trackOf(s, k, n)), T = C.clamp(Math.max(4, ...tr.filter(Boolean).map(t => C.stepOf(t) * t.colors.length)), 4, 120);
+      box.innerHTML = ks.map((k, n) => { const t = tr[n], stops = t ? Array.from({ length: 49 }, (_, i) => css(C.trackColor(t, i / 48 * T))).join() : ''; return `<button class="strip" data-p="${esc(k)}" aria-pressed="${!!s.tracks && own === k}" ${s.tracks ? '' : 'tabindex="-1"'}><i></i><span>${esc(nameOf(k))}</span><em style="background:${t ? `linear-gradient(90deg, ${stops})` : 'var(--line)'}">${t ? '<b></b>' : 'kihagyva'}</em></button>`; }).join('') + `<p class="dim">Az idővonal ${sec(Math.round(T * 10) / 10)} hosszú${s.tracks ? '. Koppints egy sorra a szerkesztéshez.' : '.'}</p>`;
       box.querySelectorAll('.strip').forEach(b => { if (s.tracks) b.onclick = () => { own = own === b.dataset.p ? null : b.dataset.p; sel = null; drawFlow(); }; }); preview.T = T; preview.tr = tr;
     }
     function play() { const box = $('#pv'); if (!box || !preview.tr) return; const t = (Date.now() - born) / 1000; box.querySelectorAll('.strip').forEach((b, n) => { const tr = preview.tr[n]; b.firstChild.style.background = tr ? css(C.trackColor(tr, t)) : 'var(--off)'; const h = b.querySelector('em b'); if (h) h.style.left = (t % preview.T) / preview.T * 100 + '%'; }); }
@@ -333,41 +341,53 @@
     }
     function drawFlow() {
       if (s.lag === undefined) s.lag = s.shift ? s.sec : 0; delete s.shift; const per = !!s.tracks, copy = t => JSON.parse(JSON.stringify(t));
-      ed.innerHTML = `<label>Átmenet</label><div class="seg"><button data-v="" aria-pressed="${!per}">Közös</button><button data-v="1" aria-pressed="${per}">Lámpánként</button></div><div id="pv"></div><div id="tu"></div><p class="dim" style="margin-top:14px">A mozgó hangulat addig fut, amíg az app nyitva van. Utána a lámpa az utolsó színen marad.</p>`;
+      ed.innerHTML = `<label>Átmenet</label><div class="seg">${[['', 'Közös'], ['g', 'Csoportonként'], ['l', 'Lámpánként']].map(([v, n]) => `<button data-v="${v}" aria-pressed="${mode === v}">${n}</button>`).join('')}</div>${mode === 'g' && !store.groups.length ? '<p class="dim" style="margin-top:10px">Még nincs csoportod. A Lámpák oldalon, az „Új csoport” kártyával hozhatsz létre.</p>' : ''}<div id="pv"></div><div id="tu"></div><p class="dim" style="margin-top:14px">A mozgó hangulat addig fut, amíg az app nyitva van. Utána a lámpa az utolsó színen marad.</p>`;
       ed.querySelectorAll('.seg [data-v]').forEach(b => b.onclick = () => {
-        const on = !!b.dataset.v; if (on === per) return; sel = null;
-        if (on) { s.tracks = kept || Object.fromEntries(lamps.map((l, n) => [l.id, copy(C.trackOf(s, l.id, n))])); own = lamps.length ? lamps[0].id : null; } else { kept = s.tracks; delete s.tracks; }
-        drawFlow();
+        const to = b.dataset.v; if (to === mode) return; sel = null; const flat = C.expand(s, store.groups), now = Object.fromEntries(lamps.map((l, n) => [l.id, C.trackOf(flat, l.id, n)]).filter(x => x[1]));
+        kept[mode] = s.tracks; mode = to; if (!to) delete s.tracks;
+        else if (kept[to]) s.tracks = kept[to];
+        else { s.tracks = {}; units().forEach(k => { const g = gid(k), t = g ? now[g.lamps.find(i => now[i])] : now[k]; if (t) { s.tracks[k] = copy(t); delete s.tracks[k].lag; } }); }
+        own = to ? units()[0] || null : null; drawFlow();
       });
       preview(); play(); const tu = $('#tu'); if (!per) return trackUI(tu, s, { key: 'lag', text: 'Csúsztatás: ennyivel később követi minden lámpa az előzőt', zero: 'Együtt' });
-      const l = own && byId(own); if (!l) return; const t = s.tracks[own];
-      tu.innerHTML = `<div class="card sub"><div class="row"><p class="name grow">${esc(label(l))}</p><button class="switch" role="switch" aria-checked="${!!t}" aria-label="${esc(label(l))} részt vesz"></button></div><div class="ui"></div>${t && lamps.length > 1 ? `<label>Ennek a másolása ide</label><div class="cp"><button class="pick" data-c="">Mindegyikre</button>${store.groups.filter(g => g.lamps.some(i => i !== own)).map(g => `<button class="pick" data-c="${esc(g.id)}">${esc(g.name)}</button>`).join('')}</div>` : ''}</div>`;
+      if (!own || !units().includes(own)) return; const t = s.tracks[own], g = gid(own), others = units().filter(k => k !== own);
+      const targets = mode === 'g' ? others.filter(gid).map(k => [k, [k]]) : store.groups.filter(g => g.lamps.some(i => i !== own)).map(g => ['g:' + g.id, g.lamps]);
+      tu.innerHTML = `<div class="card sub"><div class="row"><div class="grow"><p class="name">${esc(nameOf(own))}</p>${g ? `<p class="dim">${esc(members(g).map(label).join(', '))}</p>` : ''}</div><button class="switch" role="switch" aria-checked="${!!t}" aria-label="${esc(nameOf(own))} részt vesz"></button></div><div class="ui"></div>${t && g && g.lamps.length > 1 && t.colors.length > 1 ? '<label>Csúsztatás a csoporton belül</label><div class="gl"></div>' : ''}${t && others.length ? `<label>Ennek a másolása ide</label><div class="cp"><button class="pick" data-c="">Mindegyikre</button>${targets.map(([k]) => `<button class="pick" data-c="${esc(k)}">${esc(nameOf(k))}</button>`).join('')}</div><button class="btn alt" id="solo" style="margin-top:10px">Csak ez szóljon, a többi kimarad</button>` : ''}</div>`;
       tu.querySelector('.switch').onclick = () => { sel = null; if (t) delete s.tracks[own]; else { const x = Object.values(s.tracks)[0]; s.tracks[own] = x ? copy(x) : { colors: copy(s.colors), bri: s.bri, sec: s.sec, hold: s.hold || 0, delay: 0 }; } drawFlow(); };
       if (t) trackUI(tu.querySelector('.ui'), t, { key: 'delay', text: 'Késleltetés: ennyivel később indul', zero: 'Nincs' });
-      tu.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { const g = store.groups.find(g => g.id === b.dataset.c), ids = g ? g.lamps : lamps.map(l => l.id); ids.forEach(i => { if (i !== own) s.tracks[i] = copy(t); }); preview(); toast('Átmásolva. A késleltetést lámpánként állíthatod.'); });
+      const gl = tu.querySelector('.gl'); if (gl) slider(gl, { label: 'Csúsztatás a csoporton belül', range: [0, 60], text: v => sec(v / 2, 'Együtt'), set: v => { t.lag = v / 2; } }).show(Math.round((t.lag || 0) * 2));
+      if ($('#solo')) $('#solo').onclick = () => { s.tracks = { [own]: t }; preview(); toast('A többi kimarad.'); };
+      tu.querySelectorAll('[data-c]').forEach(b => b.onclick = () => { const x = targets.find(x => x[0] === b.dataset.c); (x ? x[1] : others).forEach(i => { if (i !== own) s.tracks[i] = copy(t); }); preview(); toast('Átmásolva. A késleltetést külön állíthatod.'); });
     }
-    let kept = null;
+    const kept = {};
     function drawStill() {
-      s.lamps = s.lamps || {}; ed.innerHTML = '<label>Lámpák (koppints rá a szín és a fényerő állításához)</label>';
-      lamps.forEach(l => {
-        const t = s.lamps[l.id], e = document.createElement('div'); e.className = 'card'; e.style.background = 'var(--bg)'; e.style.boxShadow = 'none';
-        const txt = () => { const t = s.lamps[l.id]; return !t ? 'Nem nyúl hozzá' : t.on === false ? 'Kikapcsolja' : `${t.bri}%, ${t.k ? t.k + ' K' : 'szín'}`; }, bg = () => { const t = s.lamps[l.id]; return !t || t.on === false ? 'var(--off)' : css(t.k ? C.kelvinRgb(t.k) : t.rgb); };
-        e.innerHTML = `<button class="row" style="width:100%"><span class="dot" style="background:${bg()}"></span><span class="grow"><span class="name" style="display:block">${esc(label(l))}</span><span class="dim">${txt()}</span></span></button>`;
-        e.firstChild.onclick = () => { sel = sel === l.id ? null : l.id; drawStill(); };
-        if (sel === l.id) {
-          e.insertAdjacentHTML('beforeend', `<div class="seg" style="background:var(--card)">${[['on', 'Világít'], ['off', 'Kikapcsol'], ['', 'Kihagy']].map(([v, n]) => `<button data-v="${v}" aria-pressed="${(t ? t.on === false ? 'off' : 'on' : '') === v}">${n}</button>`).join('')}</div>`);
-          e.querySelectorAll('.seg [data-v]').forEach(b => b.onclick = () => { const v = b.dataset.v; if (v === 'on') s.lamps[l.id] = { bri: 60, k: 2700, ...(t || {}), on: true }; else if (v) s.lamps[l.id] = { on: false }; else delete s.lamps[l.id]; delete s.all; drawStill(); });
-          if (t && t.on !== false) { const d = document.createElement('div'); e.append(d); const sh = picker(d, () => s.lamps[l.id], p => { const x = s.lamps[l.id]; if (p.rgb) { x.rgb = p.rgb; delete x.k; } if (p.k) { x.k = p.k; delete x.rgb; } if (p.bri) x.bri = p.bri; delete s.all; e.querySelector('.row .dim').textContent = txt(); e.querySelector('.row .dot').style.background = bg(); sh(); user(l, p); }); }
+      s.lamps = s.lamps || {}; ed.innerHTML = '';
+      const row = (k, name, g) => {
+        const t = s.lamps[k], e = document.createElement('div'), boss = g ? null : store.groups.find(g => g.lamps.includes(k) && s.lamps['g:' + g.id]); e.className = 'card'; e.style.background = 'var(--bg)'; e.style.boxShadow = 'none';
+        const eff = () => s.lamps[k] || (boss && s.lamps['g:' + boss.id]), say = t => t.on === false ? 'Kikapcsolja' : `${t.bri}%, ${t.k ? t.k + ' K' : 'szín'}`;
+        const txt = () => s.lamps[k] ? say(s.lamps[k]) : boss ? 'A csoporttal: ' + boss.name : g && g.lamps.some(i => s.lamps[i]) ? 'Lámpánként állítva' : 'Nem nyúl hozzá', bg = () => { const t = eff(); return !t || t.on === false ? 'var(--off)' : css(t.k ? C.kelvinRgb(t.k) : t.rgb); };
+        e.innerHTML = `<button class="row" style="width:100%"><span class="dot" style="background:${bg()}"></span><span class="grow"><span class="name" style="display:block">${esc(name)}</span><span class="dim">${esc(txt())}</span></span></button>`;
+        e.firstChild.onclick = () => { sel = sel === k ? null : k; drawStill(); };
+        if (sel === k) {
+          e.insertAdjacentHTML('beforeend', `<div class="seg" style="background:var(--card)">${[['on', 'Világít'], ['off', 'Kikapcsol'], ['', boss ? 'Csoporttal' : 'Kihagy']].map(([v, n]) => `<button data-v="${v}" aria-pressed="${(t ? t.on === false ? 'off' : 'on' : '') === v}">${n}</button>`).join('')}</div>`);
+          e.querySelectorAll('.seg [data-v]').forEach(b => b.onclick = () => {
+            const v = b.dataset.v, base = t || (g ? g.lamps.map(i => s.lamps[i]).find(x => x && x.on !== false) : eff()) || {};
+            if (g) g.lamps.forEach(i => delete s.lamps[i]); // a csoport beállítása a tagokéi helyére lép; utána egy-egy lámpa külön is állítható
+            if (v === 'on') s.lamps[k] = { bri: 60, ...(base.rgb ? {} : { k: 2700 }), ...base, on: true }; else if (v) s.lamps[k] = { on: false }; else delete s.lamps[k]; delete s.all; drawStill();
+          });
+          if (t && t.on !== false) { const d = document.createElement('div'); e.append(d); const sh = picker(d, () => s.lamps[k], p => { const x = s.lamps[k]; if (p.rgb) { x.rgb = p.rgb; delete x.k; } if (p.k) { x.k = p.k; delete x.rgb; } if (p.bri) x.bri = p.bri; delete s.all; e.querySelector('.row .dim').textContent = txt(); e.querySelector('.row .dot').style.background = bg(); sh(); g ? userGroup(g, p) : user(byId(k), p); }); }
         }
         ed.append(e);
-      });
-      if (!lamps.length) ed.innerHTML += '<p class="dim">Előbb adj hozzá lámpát, akkor állítható.</p>';
+      };
+      if (store.groups.length) { ed.insertAdjacentHTML('beforeend', '<label>Csoportok (minden tagjukra egyszerre)</label>'); store.groups.forEach(g => row('g:' + g.id, g.name, g)); }
+      ed.insertAdjacentHTML('beforeend', '<label>Lámpák (koppints rá a szín és a fényerő állításához)</label>'); lamps.forEach(l => row(l.id, label(l)));
+      if (!lamps.length) ed.insertAdjacentHTML('beforeend', '<p class="dim">Előbb adj hozzá lámpát, akkor állítható.</p>');
     }
     flowing ? drawFlow() : drawStill();
     $('#try').onclick = () => run({ ...s, id: s.id || 'proba' });
     $('#ok').onclick = () => {
       s.name = $('#nm').value.trim(); if (!s.name) { $('#nm').focus(); return toast('Adj neki nevet.'); }
-      if (flowing && s.tracks && !Object.keys(s.tracks).length) return toast('Legalább egy lámpa vegyen részt benne.');
+      if (flowing && s.tracks && !Object.keys(s.tracks).length) return toast('Legalább egy sor vegyen részt benne.');
       if (s.all) delete s.lamps; else if (!flowing && !Object.keys(s.lamps).length) return toast('Legalább egy lámpát állíts be.');
       if (isNew) { s.id = 's' + Date.now(); store.scenes.unshift(s); } else store.scenes[store.scenes.findIndex(x => x.id === s.id)] = s;
       save(); closeSheet(); toast('Elmentve: ' + s.name);
