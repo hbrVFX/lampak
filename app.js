@@ -1,7 +1,7 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.5.1', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.5.2', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -53,6 +53,8 @@
       if (!l) { l = make({ id: 'w:' + d.device, name: d.sku, label: d.name }); store.lamps.push(l.info); added++; }
       l.info.cloud = { sku: d.sku, device: d.device }; if (/^H[0-9A-F]{4}( \d+)?$/.test(l.info.label || '')) l.info.label = d.name;
     });
+    // ami Bluetooth-on már megvolt, de nem lett párja: a nevek kellenek a hibakereséshez
+    lamps.filter(l => l.bid && !l.info.cloud).forEach(l => log(`nincs wifis párja: ${l.info.name}; a fiókban ilyen típus: ${list.filter(d => d.sku === C.modelOf(l.info.name)).map(d => `${d.name} …${d.device.replace(/:/g, '').slice(-4)}`).join(', ') || 'egy sincs'}`));
     save(); return { n: list.length, added };
   }
   // a Bluetooth-listából választott lámpa: meglévő, vagy egy eddig csak wifis lámpa párja
@@ -62,10 +64,22 @@
     const free = lamps.filter(l => !l.bid && l.info.cloud && l.info.cloud.sku === C.modelOf(d.name)); l = free.find(l => sameLamp(d.name, l.info.cloud)) || (free.length === 1 ? free[0] : null);
     if (l) { l.info.ble = d.id; l.info.name = d.name; save(); } return l;
   }
+  // a felhasználó maga mondja meg, hogy a választott Bluetooth-os lámpa ez a wifis; ha volt külön kártyája, beleolvad
+  function pair(l, d) {
+    const x = lamps.find(x => x.bid === d.id || x.info.name === d.name);
+    if (l.bid || !l.info.cloud || (x && (x === l || x.info.cloud)) || l.info.cloud.sku !== C.modelOf(d.name)) return null;
+    if (!confirm(`Ez a lámpa: ${d.name}\n\nBiztosan ez itt: ${label(l)}? A neve alapján nem tudom ellenőrizni.`)) return false;
+    if (x) {
+      x.close(); needPick.delete(x.id); lamps = lamps.filter(y => y !== x); store.lamps = store.lamps.filter(i => i.id !== x.id);
+      const move = m => { if (m && m[x.id]) { if (!m[l.id]) m[l.id] = m[x.id]; delete m[x.id]; } }; store.scenes.forEach(s => { move(s.lamps); move(s.tracks); });
+      store.groups.forEach(g => { g.lamps = [...new Set(g.lamps.map(i => i === x.id ? l.id : i))]; });
+    }
+    l.info.ble = d.id; l.info.name = d.name; save(); log(`kézzel párosítva: ${label(l)} = ${d.name}`); render(); return l;
+  }
   function reopen(l) { needPick.delete(l.id); l.close(); l.fails = 0; l.open(); }
   async function pick(m) { try { return await link.send('pick', m); } catch (e) { log('kiválasztás hibája: ' + (e && e.message)); toast('A Bluetooth nem érhető el. Kapcsold be, és engedélyezd a böngészőnek.'); return null; } }
   async function repick(l) {
-    const d = await pick({ name: l.info.name, have: [] }); if (!d) return sync(); const x = adopt(d); // akkor is jó, ha egy másik saját lámpát választott
+    const d = await pick({ name: l.info.name, have: [] }); if (!d) return sync(); let x = lamps.some(x => x !== l && x.info.cloud && !x.bid && sameLamp(d.name, x.info.cloud)) || (l.info.cloud && sameLamp(d.name, l.info.cloud)) ? null : pair(l, d); if (x === false) return sync(); x = x || adopt(d); // akkor is jó, ha egy másik saját lámpát választott
     if (!x) return toast('Ez nem az a lámpa. Új lámpát a + gombbal adhatsz hozzá.');
     reopen(x); sync();
   }
