@@ -136,5 +136,7 @@ button.dot::after { content: ""; position: absolute; inset: -3px; }
 }
 
 /* a lámpa- és csoportkártya teljes felülete megnyitja a lapot; a kapcsoló és a csúszka fölötte marad */
-.lamp { position: relative; cursor: pointer; } .lamp .open { position: static; } .lamp .open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: 1; }
+.lamp { position: relative; isolation: isolate; cursor: pointer; } .lamp .open { position: static; } .lamp .open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: 1; }
 .lamp .switch, .lamp .slider { position: relative; z-index: 2; }
+
+.fxl { max-height: 240px; overflow-y: auto; margin-top: 10px; }

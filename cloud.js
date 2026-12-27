@@ -26,6 +26,14 @@
     }
   }
 
+  // a típus mozgó effektjei: a Govee sajátjai és a Govee appban készített (DIY) effektek
+  Cloud.prototype.effects = async function (dev) {
+    const ask = async path => { for (let i = 0; ; i++) try { return await this.call(path, { sku: dev.sku, device: dev.device }); } catch (e) { if (e.kind !== 'sok' || i > 1) throw e; } };
+    const list = (j, own) => ((j.payload && j.payload.capabilities) || []).flatMap(c => ((c.parameters && c.parameters.options) || []).filter(o => o && o.name && o.value !== undefined).map(o => ({ n: String(o.name).slice(0, 30), own, t: c.type, i: c.instance, v: o.value })));
+    const diy = ask('/device/diy-scenes').then(j => list(j, true), e => { if (e.kind === 'kulcs' || e.kind === 'halozat') throw e; return []; }); // nem minden típusnál van
+    const [a, b] = await Promise.all([ask('/device/scenes').then(j => list(j, false), e => { if (e.kind !== 'hiba') throw e; return []; }), diy]); return [...b, ...a];
+  };
+
   // Egy lámpa a felhőn át: azonnal mutatja a kívánságot, és mindig csak a legutolsót küldi el.
   class Net {
     constructor(cloud, dev, changed, failed) { this.cloud = cloud; this.dev = { sku: dev.sku, device: dev.device }; this.changed = changed; this.failed = failed || (() => {}); this.real = {}; this.want = {}; this.state = 'uj'; this.busy = false; this.seq = 0; this.sentAt = 0; }
@@ -46,8 +54,9 @@
         try {
           if (w.on === false) { if (r.on !== false) await this._send('on', 0); r.on = false; if (this.want === w) this.want = {}; }
           else if (w.on && !r.on) { await this._send('on', 1); r.on = true; if (this.want === w) delete w.on; }
+          else if (w.fx) { const x = w.fx, o = x.by && x.by[this.dev.sku]; if (o) { this.sentAt = Date.now(); await this.cloud.call('/device/control', { ...this.dev, capability: { type: o.t, instance: o.i, value: o.v } }); this.sentAt = Date.now(); r.fx = x; if (w.bri) r.bri = undefined; r.rgb = null; r.k = 0; this.seen = null; } if (w.fx === x) delete w.fx; }
           else if (w.bri) { const v = w.bri; if (r.bri !== v) await this._send('bri', v); r.bri = v; if (w.bri === v) delete w.bri; }
-          else if (w.col) { const c = w.col; if (!C.sameCol(r, c)) await (c.k ? this._send('k', c.k) : this._send('rgb', c.rgb[0] << 16 | c.rgb[1] << 8 | c.rgb[2])); r.rgb = c.rgb; r.k = c.k; if (w.col === c) delete w.col; }
+          else if (w.col) { const c = w.col; if (!C.sameCol(r, c)) await (c.k ? this._send('k', c.k) : this._send('rgb', c.rgb[0] << 16 | c.rgb[1] << 8 | c.rgb[2])); r.rgb = c.rgb; r.k = c.k; r.fx = null; if (w.col === c) delete w.col; }
           else delete w.on;
           this.state = 'jo'; tries = 0; this.changed();
         } catch (e) {
@@ -67,7 +76,9 @@
         const num = x => typeof x === 'number' ? x : undefined, on = v.powerSwitch === true ? 1 : num(v.powerSwitch), r = this.real;
         this.state = v.online === false || on === undefined ? 'nincs' : 'jo';
         if (on !== undefined) r.on = on === 1; if (num(v.brightness) > 0) r.bri = v.brightness;
-        const k = num(v.colorTemperatureK) || 0, c = num(v.colorRgb); r.k = k; r.rgb = k ? C.kelvinRgb(k) : c ? [c >> 16 & 255, c >> 8 & 255, c & 255] : null;
+        const k = num(v.colorTemperatureK) || 0, c = num(v.colorRgb);
+        // effekt közben a felhő egy állandó színt ad vissza; ha az megváltozik, máshol állítottak színt
+        if (r.fx) { const now = k + '/' + c; if (!this.seen) this.seen = now; if (this.seen === now && r.on) return; r.fx = null; } r.k = k; r.rgb = k ? C.kelvinRgb(k) : c ? [c >> 16 & 255, c >> 8 & 255, c & 255] : null;
       } catch (e) { if (e.kind !== 'sok') { this.state = e.kind; if (e.kind === 'kulcs') this.failed(e); } } finally { this.asking = false; this.changed(); }
     }
   }

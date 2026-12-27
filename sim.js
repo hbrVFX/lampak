@@ -46,6 +46,10 @@
       if (f.block > 0) { f.block--; return send(429, {}); }
       if (/user\/devices$/.test(url)) return send(200, { code: 200, message: 'success', data: devs });
       const q = JSON.parse(p.body).payload, d = devs.find(d => d.device === q.device && d.sku === q.sku); if (!d) return send(400, { code: 400, msg: 'devices not exist' });
+      if (/scenes$/.test(url)) {
+        const own = /diy/.test(url), names = own ? (d.sku === 'H600D' ? ['Saját láva'] : []) : d.sku === 'H600D' ? ['Sunrise', 'Aurora', 'Fire', 'Ocean', 'Forest', 'Candlelight', 'Rainbow', 'Meteor'] : ['Sunrise', 'Aurora', 'Candlelight', 'Romantic'];
+        return send(200, { code: 200, msg: 'success', payload: { capabilities: names.length ? [{ type: own ? 'devices.capabilities.diy_color_setting' : 'devices.capabilities.dynamic_scene', instance: own ? 'diyScene' : 'lightScene', parameters: { options: names.map((name, i) => ({ name, value: own ? 900 + i : { paramId: 4000 + i + (d.sku === 'H600D' ? 100 : 0), id: 3000 + i } })) } }] : [] } });
+      }
       if (/state$/.test(url)) return send(200, { code: 200, msg: 'success', payload: { capabilities: [{ instance: 'online', state: { value: d.online } }, ...Object.entries(d.v).map(([instance, value]) => ({ instance, state: { value } }))] } });
       if (!d.online) return send(200, { code: 400, msg: 'device offline' });
       const c = q.capability; d.v[c.instance] = c.value; if (c.instance === 'colorRgb') d.v.colorTemperatureK = 0; f.sent.push([d.device.slice(-2), c.instance, c.value]); return send(200, { code: 200, msg: 'success' });

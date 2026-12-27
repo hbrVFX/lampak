@@ -1,7 +1,7 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.6.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.7.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -107,6 +107,11 @@
   function run(s) {
     stopFlow(); active = s.id; s = C.expand(s, store.groups);
     if (!lamps.length) return toast('Előbb adj hozzá egy lámpát.');
+    if (s.kind === 'fx') {
+      const all = lamps.filter((l, n) => C.target(s, l.id, n)), can = all.filter(l => l.net && l.net.state !== 'kulcs' && s.fx.by[l.info.cloud.sku]);
+      if (!can.length) { active = null; sync(); return toast(!cloud ? 'Az effektekhez wifi kell. Add meg a Govee-kulcsot a Beállításokban.' : 'Ezt az effektet egyik kiválasztott lámpa sem tudja.'); }
+      can.forEach(l => l.set(C.target(s, l.id, 0))); if (can.length < all.length) toast(`Kimaradt, mert nem tudja: ${all.filter(l => !can.includes(l)).map(label).join(', ')}`); return sync();
+    }
     lamps.forEach((l, n) => { const t = C.target(s, l.id, n); if (t) l.set(t); });
     if (s.kind === 'flow') {
       const far = lamps.filter((l, n) => { const t = C.trackOf(s, l.id, n); return t && t.colors.length > 1 && l.state !== 'ready'; });
@@ -135,6 +140,7 @@
   // --- segédelemek ---
   const colorOf = v => v.rgb || [255, 200, 140];
   const paint = s => {
+    if (s.kind === 'fx') return 'linear-gradient(110deg, #21b3e8, #6a5cf0 35%, #e0489b 68%, #ffa24a)';
     const c = s.kind === 'flow' ? (s.tracks ? Object.values(s.tracks).flatMap(t => t.colors).slice(0, 8) : s.colors) : [...Object.values(s.lamps || {}), ...(s.all ? [s.all] : [])].filter(t => t.on !== false).map(t => t.k ? C.kelvinRgb(t.k) : t.rgb || [255, 255, 255]);
     return !c.length ? '#5b6675' : c.length === 1 ? `linear-gradient(135deg, ${css(c[0].map(v => Math.round(v + (255 - v) * .5)))}, ${css(c[0])} 75%)` : `linear-gradient(100deg, ${c.map(css).join()})`;
   };
@@ -150,6 +156,7 @@
     if (l.wifi && l.net.waiting) return 'Várok a Govee korlátja miatt';
     if (!v.known) return 'Állapot lekérése…';
     if (!v.on) return 'Kikapcsolva' + via;
+    if (v.fx) return 'Effekt: ' + esc(v.fx) + via;
     return (v.k ? `Fehér, ${v.k} K` : v.rgb ? 'Szín' : 'Govee-effekt') + via;
   }
   // csúszka: függőleges görgetést átenged, vízszintes húzásra állít
@@ -237,8 +244,9 @@
     if (sheet && sheet.sync) sheet.sync();
   }
   function scenes(p) {
-    p.innerHTML = head('Hangulatok', 'Koppints rá, és azonnal beáll') + `<div class="grid">${store.scenes.map(s => `<div class="scene" data-s="${s.id}"><button class="go"><i class="${s.kind}" style="background:${paint(s)}"></i><div class="txt"><div class="name">${esc(s.name)}</div><div class="dim">${s.kind === 'flow' ? 'Mozgó színek' : 'Álló fény'}</div></div></button><button class="more" aria-label="${esc(s.name)} szerkesztése">${I.pen}</button></div>`).join('')}</div>
-      <button class="btn" id="snap">Mostani fények mentése</button><button class="btn alt" id="newflow">Új mozgó hangulat</button>`;
+    p.innerHTML = head('Hangulatok', 'Koppints rá, és azonnal beáll') + `<div class="grid">${store.scenes.map(s => `<div class="scene" data-s="${s.id}"><button class="go"><i class="${s.kind}" style="background:${paint(s)}"></i><div class="txt"><div class="name">${esc(s.name)}</div><div class="dim">${s.kind === 'flow' ? 'Mozgó színek' : s.kind === 'fx' ? 'Effekt: ' + esc(s.fx.n) : 'Álló fény'}</div></div></button><button class="more" aria-label="${esc(s.name)} szerkesztése">${I.pen}</button></div>`).join('')}</div>
+      <button class="btn" id="snap">Mostani fények mentése</button><button class="btn alt" id="newflow">Új mozgó hangulat</button><button class="btn alt" id="newfx">Govee-effekt wifin</button>`;
+    $('#newfx').onclick = () => cloud ? editFx({ name: '', kind: 'fx', bri: 60, fx: null }) : (toast('Az effektekhez wifi kell. Add meg a Govee-kulcsot.'), settings());
     p.querySelectorAll('.scene').forEach(e => { const s = store.scenes.find(x => x.id === e.dataset.s); e.querySelector('.go').onclick = () => run(s); e.querySelector('.more').onclick = () => editScene(s); });
     $('#snap').onclick = () => {
       const k = lamps.filter(l => l.view.known); if (!k.length) return toast('Nincs olyan lámpa, aminek ismerem az állapotát.');
@@ -308,7 +316,39 @@
     if (isNew) $('#ok').onclick = () => { d.name = nm.value.trim(); if (!d.name) { nm.focus(); return toast('Adj neki nevet.'); } if (!d.lamps.length) return toast('Válassz legalább egy lámpát.'); store.groups.push(d); save(); closeSheet(); toast('Kész: ' + d.name); };
     else { sheet.sync = picker($('#pk'), () => groupView(d), p => userGroup(d, p)); $('#rm').onclick = () => { if (!confirm(`Törlöd a csoportot: ${d.name}? A lámpák megmaradnak.`)) return; dissolve(d); save(); closeSheet(); }; }
   }
+  // --- a Govee saját mozgó effektjei: a lámpa futtatja, egy wifis paranccsal indul ---
+  const fxCache = {};
+  async function loadFx() {
+    const one = {}; lamps.forEach(l => { const c = l.info.cloud; if (c && (!one[c.sku] || (l.net && l.net.ok))) one[c.sku] = c; }); const all = {}, skus = Object.keys(one);
+    await Promise.all(skus.map(async k => { if (!fxCache[k] || fxCache[k].cloud !== cloud) { const c = cloud, list = await c.effects(one[k]); log(`effektek: ${k}: ${list.length}`); fxCache[k] = { cloud: c, list }; } }));
+    skus.forEach(k => fxCache[k].list.forEach(e => { const id = (e.own ? '1' : '0') + e.n, x = all[id] = all[id] || { n: e.n, own: e.own, by: {} }; if (!x.by[k]) x.by[k] = { t: e.t, i: e.i, v: e.v }; }));
+    return { skus, list: Object.values(all).sort((a, b) => b.own - a.own || Object.keys(b.by).length - Object.keys(a.by).length || a.n.localeCompare(b.n)) };
+  }
+  function editFx(src) {
+    const s = JSON.parse(JSON.stringify(src)), isNew = !s.id; let data = null;
+    const e = openSheet(isNew ? 'Govee-effekt' : 'Hangulat szerkesztése', `<p class="dim">A mozgást a lámpa maga futtatja: wifin indul, és bezárt app mellett is megy tovább.</p><label>Név</label><input type="text" id="nm" maxlength="24" placeholder="Például: Esti mozgás"><label>Effekt</label><input type="text" id="fq" placeholder="Keresés, például: fire" autocomplete="off" aria-label="Keresés az effektek között"><div id="fl" class="fxl" role="status"><p class="dim">Effektek lekérése a Govee-tól…</p></div><label>Fényerő</label><div id="fb"></div><label>Melyik lámpákon</label><div id="fw"></div><div class="two"><button class="btn alt" id="try">Kipróbálom</button><button class="btn" id="ok">Mentés</button></div>${isNew ? '' : '<button class="btn del" id="rm">Hangulat törlése</button>'}`, { modal: true });
+    $('#nm').value = s.name; slider($('#fb'), { label: 'Fényerő', text: v => v + '%', set: v => { s.bri = v; } }).show(s.bri);
+    const list = () => {
+      if (!data || !$('#fl')) return; const q = $('#fq').value.trim().toLowerCase(), hit = data.list.filter(x => x.n.toLowerCase().includes(q));
+      $('#fl').innerHTML = !data.list.length ? '<p class="dim">A Govee ezekhez a lámpákhoz nem ad wifin indítható effektet.</p>' : hit.length ? hit.map((x, i) => { const k = Object.keys(x.by); return `<button class="pick" data-f="${i}" aria-pressed="${!!s.fx && s.fx.n === x.n && JSON.stringify(s.fx.by) === JSON.stringify(x.by)}">${esc(x.n)}${x.own ? ' · saját' : ''}${k.length < data.skus.length ? ` · csak ${esc(k.join(', '))}` : ''}</button>`; }).join('') : '<p class="dim">Nincs ilyen nevű effekt.</p>';
+      $('#fl').querySelectorAll('[data-f]').forEach(b => b.onclick = () => { const x = hit[+b.dataset.f]; if (!$('#nm').value.trim() || (s.fx && $('#nm').value === s.fx.n)) $('#nm').value = x.n.slice(0, 24); s.fx = { n: x.n, by: x.by }; $('#fl').querySelectorAll('[data-f]').forEach(o => o.setAttribute('aria-pressed', o === b)); });
+    };
+    const where = () => {
+      const w = lamps.filter(l => l.info.cloud), gs = store.groups.filter(g => members(g).some(l => l.info.cloud));
+      $('#fw').innerHTML = [['', 'Mindegyik'], ...gs.map(g => ['g:' + g.id, g.name]), ...w.map(l => [l.id, label(l)])].map(([k, n]) => `<button class="pick" data-w="${esc(k)}" aria-pressed="${k ? !!(s.lamps && s.lamps[k]) : !s.lamps}">${esc(n)}</button>`).join('');
+      $('#fw').querySelectorAll('[data-w]').forEach(b => b.onclick = () => { const k = b.dataset.w; if (!k) delete s.lamps; else { s.lamps = s.lamps || {}; if (s.lamps[k]) delete s.lamps[k]; else s.lamps[k] = { on: true }; if (!Object.keys(s.lamps).length) delete s.lamps; } where(); });
+    };
+    where(); $('#fq').oninput = list;
+    if (cloud) loadFx().then(d => { data = d; list(); }, x => { log(`effektek: ${x.kind || ''} ${x.message}`); if ($('#fl') && $('#fq')) $('#fl').innerHTML = `<p class="dim">Nem sikerült lekérni: ${WHY[x.kind] || 'ismeretlen hiba'}.</p>`; }); else $('#fl').innerHTML = '<p class="dim">A lista lekéréséhez add meg a Govee-kulcsot a Beállításokban.</p>';
+    $('#try').onclick = () => s.fx ? run({ ...s, id: s.id || 'proba' }) : toast('Válassz egy effektet.');
+    $('#ok').onclick = () => {
+      if (!s.fx) return toast('Válassz egy effektet.'); s.name = $('#nm').value.trim(); if (!s.name) { $('#nm').focus(); return toast('Adj neki nevet.'); }
+      if (isNew) { s.id = 's' + Date.now(); store.scenes.unshift(s); } else store.scenes[store.scenes.findIndex(x => x.id === s.id)] = s; save(); closeSheet(); toast('Elmentve: ' + s.name);
+    };
+    if ($('#rm')) $('#rm').onclick = () => { if (!confirm(`Törlöd: ${s.name}?`)) return; if (active === s.id) active = null; store.scenes = store.scenes.filter(x => x.id !== s.id); save(); closeSheet(); };
+  }
   function editScene(src) {
+    if (src.kind === 'fx') return editFx(src);
     const s = JSON.parse(JSON.stringify(src)); s.kind = s.kind || 'still'; let sel = null;
     if (s.all) { s.lamps = Object.fromEntries(lamps.map(l => [l.id, (s.lamps && s.lamps[l.id]) || { on: true, ...s.all }])); }
     const isNew = !s.id, flowing = s.kind === 'flow';

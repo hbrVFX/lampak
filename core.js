@@ -42,7 +42,8 @@
     if (p.on) w.on = true;
     if (p.bri) w.bri = clamp(Math.round(p.bri), 1, 100);
     if (p.k) w.col = { k: Math.round(p.k), rgb: kelvinRgb(p.k) }; else if (p.rgb) w.col = { rgb: p.rgb.slice(), k: 0 };
-    if (p.bri || p.k || p.rgb) w.on = true; // a lámpa ezektől magától is bekapcsol
+    if (p.k || p.rgb) delete w.fx; else if (p.fx) { w.fx = p.fx; delete w.col; } // Govee-effekt: csak a felhő tudja indítani
+    if (p.bri || p.k || p.rgb || p.fx) w.on = true; // a lámpa ezektől magától is bekapcsol
     return w;
   }
   // Egy lámpa: Bluetooth, ha él a kapcsolat, különben a felhő (net), ha van.
@@ -60,8 +61,8 @@
     get usable() { return this.state === 'ready' || this.wifi; }
     // amit a felület mutat: a kívánság, amíg úton van, különben a lámpa valós állapota
     get view() {
-      const s = this.state !== 'ready' && this.net && (this.net.ok || this.net.pending) ? this.net : this, w = s.want, r = s.real, c = w.col || r;
-      return { on: w.on !== undefined ? w.on : !!r.on, bri: w.bri || r.bri || 100, rgb: c.rgb, k: c.k, known: r.on !== undefined };
+      const s = this.state !== 'ready' && this.net && (this.net.ok || this.net.pending) ? this.net : this, w = s.want, r = s.real, c = w.col || r, fx = w.col ? null : w.fx || r.fx || null;
+      return { on: w.on !== undefined ? w.on : !!r.on, bri: w.bri || r.bri || 100, rgb: fx ? null : c.rgb, k: fx ? 0 : c.k, fx: fx && fx.n, known: r.on !== undefined };
     }
     get pending() { return Object.keys(this.want).length > 0 || (this.wifi && this.net.pending); }
 
@@ -131,6 +132,10 @@
 
     set(p) {
       if (this.state !== 'ready' && this.net && this.net.state !== 'kulcs') { this.want = {}; return this.net.set(p); }
+      if (p.fx) { // Bluetooth-kapcsolat mellett is a felhő indítja
+        if (!this.net || this.net.state === 'kulcs') return;
+        this.want = {}; this.net.real.on = this.real.on; this.net.real.bri = undefined; return this.net.set(p);
+      }
       this.want = merge(this.want, p);
       this.changed(this); this._pump();
       if (this.state === 'lost' && this.keep) { clearTimeout(this.timers.re); this._connect(); }
@@ -185,6 +190,7 @@
   // --- hangulatok ---
   // álló:  { id, name, kind:'still', all?:{on,bri,rgb|k}, lamps?:{ lampId:{on,bri,rgb|k} } }
   // mozgó: { id, name, kind:'flow', colors:[[r,g,b]...], bri, sec, hold, lag }  lag: ennyi mp-cel jár mindegyik lámpa az előző után
+  // effekt: { id, name, kind:'fx', bri, fx:{ n:név, by:{ típus:{ t,i,v } } }, lamps?:{ lampId vagy 'g:'+csoport:{on} } }  a Govee saját effektje, wifin; lamps nélkül mindre szól
   //        vagy lámpánként: { ..., tracks:{ lampId:{ colors, bri, sec, hold, delay } } }  akinek nincs sávja, ahhoz nem nyúl
   // sáv: hold mp-ig áll egy színen, aztán sec mp alatt átúszik a következőbe; egy szín = állandó fény
   const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
@@ -208,6 +214,7 @@
   }
   const flowColor = (s, n, sec) => trackColor(trackOf(s, null, n), sec);
   function target(s, id, n) {
+    if (s.kind === 'fx') return !s.lamps || s.lamps[id] ? { on: true, bri: s.bri, fx: s.fx } : null;
     if (s.kind !== 'flow') return (s.lamps && s.lamps[id]) || s.all || null;
     const t = trackOf(s, id, n); return t && { on: true, bri: t.bri, rgb: trackColor(t, 0) };
   }
@@ -219,10 +226,12 @@
     const light = t => t.on === false ? { on: false } : { on: true, bri: Math.round(num(t.bri, 1, 100, 100)), ...(t.k ? { k: Math.round(num(t.k, 2000, 9000, 2700)) } : { rgb: rgb(t.rgb) }) };
     const track = t => ({ colors: cols(t.colors), bri: Math.round(num(t.bri, 1, 100, 60)), sec: num(t.sec, 0, 120, 5), hold: num(t.hold, 0, 120, 0), delay: num(t.delay, 0, 120, 0), ...(t.lag ? { lag: num(t.lag, 0, 120, 0) } : {}) });
     const map = (m, f) => Object.fromEntries(Object.entries(m || {}).filter(([, v]) => v && typeof v === 'object').map(([k, v]) => [id(k), f(v)]));
+    const val = v => typeof v === 'number' ? v : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).slice(0, 6).filter(([, x]) => typeof x === 'number').map(([k, x]) => [id(k), x])) : 0;
+    const effect = s => ({ kind: 'fx', bri: Math.round(num(s.bri, 1, 100, 60)), fx: { n: str(s.fx && s.fx.n), by: map(s.fx && s.fx.by, x => ({ t: id(x.t), i: id(x.i), v: val(x.v) })) }, ...(s.lamps ? { lamps: map(s.lamps, () => ({ on: true })) } : {}) });
     if (!o || !Array.isArray(o.lamps) || !Array.isArray(o.scenes)) return null;
     return {
       lamps: o.lamps.filter(l => l && l.id).map(l => ({ id: id(l.id), name: id(l.name), label: str(l.label), ...(l.ble ? { ble: id(l.ble) } : {}), ...(l.cloud ? { cloud: { sku: id(l.cloud.sku), device: id(l.cloud.device) } } : {}) })),
-      scenes: o.scenes.filter(s => s && s.id).map(s => ({ id: id(s.id), name: str(s.name), ...(s.kind === 'flow' ? (({ delay, ...t }) => ({ kind: 'flow', ...t, lag: num(s.lag, 0, 120, s.shift ? t.sec : 0) }))(track(s)) : { kind: 'still' }), ...(s.kind === 'flow' && s.tracks ? { tracks: map(s.tracks, track) } : {}), ...(s.kind !== 'flow' && s.all ? { all: light(s.all) } : {}), ...(s.kind !== 'flow' && s.lamps ? { lamps: map(s.lamps, light) } : {}) })),
+      scenes: o.scenes.filter(s => s && s.id).map(s => ({ id: id(s.id), name: str(s.name), ...(s.kind === 'fx' ? effect(s) : s.kind === 'flow' ? (({ delay, ...t }) => ({ kind: 'flow', ...t, lag: num(s.lag, 0, 120, s.shift ? t.sec : 0) }))(track(s)) : { kind: 'still' }), ...(s.kind === 'flow' && s.tracks ? { tracks: map(s.tracks, track) } : {}), ...(s.kind !== 'flow' && s.kind !== 'fx' && s.all ? { all: light(s.all) } : {}), ...(s.kind !== 'flow' && s.kind !== 'fx' && s.lamps ? { lamps: map(s.lamps, light) } : {}) })),
       groups: (Array.isArray(o.groups) ? o.groups : []).filter(g => g && g.id && Array.isArray(g.lamps)).map(g => ({ id: id(g.id), name: str(g.name), lamps: g.lamps.map(id) }))
     };
   }
