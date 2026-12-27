@@ -5,10 +5,10 @@
   const fail = (kind, msg) => Object.assign(new Error(msg || kind), { kind }); // kind: kulcs | sok | nincs | halozat | hiba
 
   class Cloud {
-    constructor(key, o = {}) { this.key = key; this.fetch = o.fetch || ((u, p) => fetch(u, p)); this.pause = o.pause || 15000; this.until = 0; this.n = 0; }
+    constructor(key, o = {}) { this.key = key; this.fetch = o.fetch || ((u, p) => fetch(u, p)); this.pause = o.pause || 15000; this.until = 0; this.n = 0; let used = 0; this.tally = o.tally || { get: () => used, add: () => { used++; } }; } // tally: a mai kérések száma
     async call(path, body) {
       const w = this.until - Date.now(); if (w > 0) await sleep(w);
-      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000); let r, j;
+      this.tally.add(); const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000); let r, j;
       try {
         r = await this.fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'Govee-API-Key': this.key, 'Content-Type': 'application/json' }, body: body && JSON.stringify({ requestId: 'l' + Date.now() + '-' + ++this.n, payload: body }), signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
         j = await r.json().catch(() => ({}));
@@ -67,6 +67,13 @@
       }
       this.busy = false;
     }
+    // mozgó hangulat egy lépése: csendben, újrapróbálás nélkül; a hiba fajtáját adja vissza
+    async drift(rgb) {
+      if (this.busy || this.pending) return; this.busy = true; const r = this.real;
+      try { await this._send('rgb', rgb[0] << 16 | rgb[1] << 8 | rgb[2]); if (!this.want.col) { r.rgb = rgb; r.k = 0; r.fx = null; } this.changed(); }
+      catch (e) { if (e.kind === 'nincs' || e.kind === 'kulcs') { this.state = e.kind; this.changed(); } return e.kind || 'hiba'; }
+      finally { this.busy = false; if (this.pending) this._pump(); }
+    }
     async refresh() {
       if (this.asking || this.pending || Date.now() - this.sentAt < 5000) return; // a felhő pár mp-ig még a régi állapotot adja vissza
       this.asking = true; const seq = this.seq;
@@ -83,10 +90,36 @@
     }
   }
 
+  // Saját mozgó színek wifin. A Govee korlátozza a kéréseket, ezért lámpánként csak pár mp-enként lép (minél több a lámpa, annál ritkábban),
+  // azonos színnél nem küld, és ha a hangulat ennél gyorsabb volna, lelassítja, hogy egy szín se maradjon ki.
+  // items: [{ net, track, skip?() }]; clock: a hangulat ideje mp-ben
+  class Drift {
+    constructor(cloud, items, o = {}) {
+      Object.assign(this, { cloud, items, min: 2000, per: 750, limit: 8000, stopped: () => {}, clock: 0, slow: 0 }, o);
+      this.last = Date.now(); this.items.forEach((x, i) => { x.due = this.last + this.pace * (i + 1) / this.items.length; }); this.t = setInterval(() => this.tick(), o.every || 200);
+    }
+    get live() { return this.items.filter(x => x.net.ok && x.net.real.on && !(x.skip && x.skip())); }
+    get pace() { return Math.max(this.min, this.live.length * this.per, this.slow); }
+    get scale() { return Math.max(1, ...this.live.map(x => 2 * this.pace / 1000 / C.stepOf(x.track))); }
+    stop() { clearInterval(this.t); this.t = null; }
+    tick() {
+      const now = Date.now(); this.clock += (now - this.last) / 1000 / this.scale; this.last = now;
+      if (this.cloud.until > now) return;
+      if (this.cloud.tally.get() >= this.limit) { this.stop(); return this.stopped(); }
+      const pace = this.pace;
+      this.live.forEach(x => {
+        if (x.due > now || x.net.busy || x.net.pending) return; const c = C.trackColor(x.track, this.clock), r = x.net.real;
+        if (r.rgb && !r.k && c.every((v, i) => Math.abs(v - r.rgb[i]) < 4)) return;
+        x.due = now + pace;
+        x.net.drift(c).then(e => { if (e === 'sok') this.slow = Math.min(15000, pace * 1.5); else if (e) x.due = Date.now() + 60000; });
+      });
+    }
+  }
+
   // "GVH600D0003" és { sku:'H600D', device:'11:22:C0:EB:32:C1:00:03' } ugyanaz a lámpa: a név vége az azonosító vége (pár típusnál eggyel több)
   function same(name, dev) {
     if (!name || C.modelOf(name) !== dev.sku) return false; const end = /([0-9A-F]{4})$/i.exec(name), h = dev.device.replace(/:/g, '').slice(-4); if (!end || h.length < 4) return false;
     const d = parseInt(end[1], 16) - parseInt(h, 16); return d === 0 || d === 1;
   }
-  Object.assign(root, { Cloud, Net, sameLamp: same }); if (typeof module !== 'undefined') module.exports = { Cloud, Net, same };
+  Object.assign(root, { Cloud, Net, Drift, sameLamp: same }); if (typeof module !== 'undefined') module.exports = { Cloud, Net, Drift, same };
 })(typeof window !== 'undefined' ? window : globalThis);

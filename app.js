@@ -1,7 +1,7 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.7.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.8.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -19,7 +19,7 @@
   store.groups = store.groups || [];
   const save = () => { try { localStorage.setItem(KEY, JSON.stringify(store)); } catch (e) { toast('Nem sikerült elmenteni.'); } };
 
-  let lamps = [], tab = 'home', active = null, flow = null, sheet = null; const needPick = new Set();
+  let lamps = [], tab = 'home', active = null, flow = null, drift = null, sheet = null; const needPick = new Set();
   const byId = id => lamps.find(l => l.id === id), label = l => l.info.label || C.modelOf(l.info.name);
   function make(info) { const l = new C.Lamp(info, link, () => sync()); lamps.push(l); return l; }
   // napló a kapcsolati hibákhoz; csak ezen a telefonon van, és csak a felhasználó tudja kimásolni
@@ -43,7 +43,10 @@
   const KEYNAME = 'govee-kulcs' + (demo ? '-proba' : ''); let cloud = null, wantBle = null, keyBad = false;
   const WHY = { kulcs: 'a Govee nem fogadta el a kulcsot', sok: 'túl sok kérés, várj egy percet', nincs: 'nem érhető el wifin. Van alatta áram?', halozat: 'nincs internetkapcsolat', hiba: 'a Govee hibát jelzett' };
   function attach(l) { if (cloud && l.info.cloud) { l.net = new Net(cloud, l.info.cloud, () => sync(), e => { log(`${label(l)}: wifi, ${e.kind} ${e.message}`); if (e.kind === 'kulcs') { if (keyBad) return; keyBad = true; toast('A Govee nem fogadta el a kulcsot. Nézd meg a Beállításokban.'); } else toast(`${label(l)}: ${WHY[e.kind]}`); }); l.net.refresh(); } else l.net = null; }
-  function setKey(k) { keyBad = false; cloud = k ? new Cloud(k, demo ? { fetch: window.simCloud = window.simCloud || SimCloud() } : {}) : null; lamps.forEach(attach); }
+  // a Govee napi keretének számlálója: ennek az eszköznek a mai kérései
+  const COUNT = 'govee-szamlalo' + (demo ? '-proba' : ''), tally = { day: '', n: 0, get() { const d = new Date().toISOString().slice(0, 10); if (this.day !== d) { let o = null; try { o = JSON.parse(localStorage.getItem(COUNT)); } catch (e) { } this.day = d; this.n = o && o.day === d ? +o.n || 0 : 0; } return this.n; }, add() { this.n = this.get() + 1; if (this.n % 5 === 0) try { localStorage.setItem(COUNT, JSON.stringify({ day: this.day, n: this.n })); } catch (e) { } } };
+  const mkCloud = k => new Cloud(k, { tally, ...(demo ? { fetch: window.simCloud = window.simCloud || SimCloud() } : {}) });
+  function setKey(k) { keyBad = false; stopFlow(); cloud = k ? mkCloud(k) : null; lamps.forEach(attach); }
   // beolvassa a fiók lámpáit, a már ismertekhez hozzápárosítja, a többit felveszi
   async function loadCloud(c) {
     const list = await c.lights(); let added = 0;
@@ -103,7 +106,7 @@
     const same = lamps.filter(l => C.modelOf(l.info.name) === C.modelOf(d.name)).length, info = { id: d.id, name: d.name, label: C.modelOf(d.name) + (same ? ' ' + (same + 1) : '') };
     store.lamps.push(info); save(); make(info).open(); render(); openLamp(byId(d.id), true);
   }
-  function stopFlow() { if (flow) clearInterval(flow); flow = null; }
+  function stopFlow() { if (flow) clearInterval(flow); flow = null; if (drift) drift.stop(); drift = null; }
   function run(s) {
     stopFlow(); active = s.id; s = C.expand(s, store.groups);
     if (!lamps.length) return toast('Előbb adj hozzá egy lámpát.');
@@ -114,12 +117,15 @@
     }
     lamps.forEach((l, n) => { const t = C.target(s, l.id, n); if (t) l.set(t); });
     if (s.kind === 'flow') {
-      const far = lamps.filter((l, n) => { const t = C.trackOf(s, l.id, n); return t && t.colors.length > 1 && l.state !== 'ready'; });
-      if (far.length) { wantBle = new Set(far.map(l => l.id)); toast(hasBle ? 'A mozgó színekhez Bluetooth kell. Koppints a csatlakoztatás gombra.' : 'A mozgó színekhez Bluetooth kell, ezt iPhone-on a Bluefyban nyisd meg. Most az első színen áll.'); if (hasBle && tab !== 'home') { tab = 'home'; render(); } }
-      const t0 = Date.now(); flow = setInterval(() => lamps.forEach((l, n) => {
-        const t = C.trackOf(s, l.id, n);
-        if (t && t.colors.length > 1 && l.state === 'ready' && !l.want.col && l.view.on) l.set({ rgb: C.trackColor(t, (Date.now() - t0) / 1000) });
-      }), 150);
+      const moves = lamps.map((l, n) => ({ l, track: C.trackOf(s, l.id, n) })).filter(x => x.track && x.track.colors.length > 1), byWifi = l => l.net && l.net.state !== 'kulcs', far = moves.filter(x => x.l.state !== 'ready' && !byWifi(x.l));
+      if (far.length) { wantBle = new Set(far.map(x => x.l.id)); toast(hasBle ? 'Van lámpa, ami nincs csatlakoztatva. Koppints a csatlakoztatás gombra.' : 'Van lámpa, ami nem megy wifin, az az első színen marad. Add meg a Govee-kulcsot, vagy használd Bluetooth-on.'); if (hasBle && tab !== 'home') { tab = 'home'; render(); } }
+      const air = moves.filter(x => byWifi(x.l)).map(x => ({ net: x.l.net, track: x.track, skip: () => x.l.state === 'ready' }));
+      if (air.length) {
+        const d = drift = new Drift(cloud, air, { stopped: () => { log('wifis mozgás leállt: napi keret'); toast('Mára elfogyóban a Govee kerete, ezért wifin leállítottam a mozgást. Kapcsolni továbbra is tudsz.'); } });
+        if (!far.length && d.scale > 1.05) toast('Wifin lassabban úszik: a Govee korlátozza, milyen sűrűn válthat színt.');
+      }
+      // Bluetooth-on folyamatos; ha wifis lámpa is van, azok idejéhez igazodik, hogy együtt haladjanak
+      const t0 = Date.now(), mine = drift; flow = setInterval(() => moves.forEach(({ l, track }) => { if (l.state === 'ready' && !l.want.col && l.view.on) l.set({ rgb: C.trackColor(track, mine ? mine.clock : (Date.now() - t0) / 1000) }); }), 150);
     }
     sync();
   }
@@ -277,7 +283,7 @@
       const k = $('#key').value.trim(), info = $('#ki'), b = $('#ks'); if (!k && !cloud) { $('#key').focus(); info.textContent = 'Előbb írd be a kulcsot.'; return; }
       b.disabled = true; info.textContent = 'Lámpák keresése a fiókodban…';
       try {
-        const c = k ? new Cloud(k, demo ? { fetch: window.simCloud = window.simCloud || SimCloud() } : {}) : cloud, r = await loadCloud(c);
+        const c = k ? mkCloud(k) : cloud, r = await loadCloud(c);
         if (k) localStorage.setItem(KEYNAME, k); setKey(c.key); log(`wifi: ${r.n} lámpa a fiókban, ${r.added} új`);
         if (!r.n) { info.textContent = 'A kulcs jó, de a Govee ezen a fiókon nem ad vezérelhető lámpát.'; b.disabled = false; return; }
         closeSheet(); toast(`${r.n} lámpa megy wifin.`);
@@ -381,7 +387,7 @@
     }
     function drawFlow() {
       if (s.lag === undefined) s.lag = s.shift ? s.sec : 0; delete s.shift; const per = !!s.tracks, copy = t => JSON.parse(JSON.stringify(t));
-      ed.innerHTML = `<label>Átmenet</label><div class="seg">${[['', 'Közös'], ['g', 'Csoportonként'], ['l', 'Lámpánként']].map(([v, n]) => `<button data-v="${v}" aria-pressed="${mode === v}">${n}</button>`).join('')}</div>${mode === 'g' && !store.groups.length ? '<p class="dim" style="margin-top:10px">Még nincs csoportod. A Lámpák oldalon, az „Új csoport” kártyával hozhatsz létre.</p>' : ''}<div id="pv"></div><div id="tu"></div><p class="dim" style="margin-top:14px">A mozgó hangulat addig fut, amíg az app nyitva van. Utána a lámpa az utolsó színen marad.</p>`;
+      ed.innerHTML = `<label>Átmenet</label><div class="seg">${[['', 'Közös'], ['g', 'Csoportonként'], ['l', 'Lámpánként']].map(([v, n]) => `<button data-v="${v}" aria-pressed="${mode === v}">${n}</button>`).join('')}</div>${mode === 'g' && !store.groups.length ? '<p class="dim" style="margin-top:10px">Még nincs csoportod. A Lámpák oldalon, az „Új csoport” kártyával hozhatsz létre.</p>' : ''}<div id="pv"></div><div id="tu"></div><p class="dim" style="margin-top:14px">A mozgó hangulat addig fut, amíg az app nyitva van. Utána a lámpa az utolsó színen marad. Bluetooth-on folyamatosan úszik, wifin pár másodpercenként lép.</p>`;
       ed.querySelectorAll('.seg [data-v]').forEach(b => b.onclick = () => {
         const to = b.dataset.v; if (to === mode) return; sel = null; const flat = C.expand(s, store.groups), now = Object.fromEntries(lamps.map((l, n) => [l.id, C.trackOf(flat, l.id, n)]).filter(x => x[1]));
         kept[mode] = s.tracks; mode = to; if (!to) delete s.tracks;
@@ -486,6 +492,7 @@
   addEventListener('pagehide', () => { if (link.release) link.release(); });
   // az iPhone jelzés nélkül is megállíthatja az oldalt: ha kimaradt idő, vagy tétlen lámpa maradt, magától újraéled
   setInterval(() => { const gap = Date.now() - last; last = Date.now(); if (document.hidden) return; if (gap > 8000) wake('szünet, ' + Math.round(gap / 1000) + ' mp'); else lamps.forEach(l => { if (l.state === 'idle' && !needPick.has(l.id)) l.open(); }); }, 2000);
-  setInterval(() => { if (!document.hidden) lamps.forEach(l => { if (l.net && l.state !== 'ready' && l.net.state !== 'kulcs') l.net.refresh(); }); }, 30000); // máshol történt változások
+  // máshol történt változások; félpercenként legfeljebb 4 lámpa, hogy a napi keretből maradjon, mozgó hangulat közben egy sem
+  let turn = 0; setInterval(() => { const a = lamps.filter(l => l.net && l.state !== 'ready' && l.net.state !== 'kulcs'); if (document.hidden || (drift && drift.t) || !a.length) return; for (let i = 0; i < Math.min(4, a.length); i++) a[turn++ % a.length].net.refresh(); }, 30000);
   window.App = { lamps: () => lamps, link, store: () => store, VERSION };
 })();
