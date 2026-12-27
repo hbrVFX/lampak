@@ -1,7 +1,7 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.5.2', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.5.3', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;

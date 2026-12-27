@@ -134,3 +134,7 @@ button.dot::after { content: ""; position: absolute; inset: -3px; }
 @media (hover: hover) {
   .lamp, .scene .go, .chip, .tile, .round, .btn { transition: border-color .2s, transform .15s, filter .2s; } .lamp:hover, .chip:hover, .scene .go:hover, .round:hover, .tile:hover { border-color: color-mix(in srgb, var(--main) 50%, var(--edge)); } .scene:hover .go, .chip:hover { transform: translateY(-2px); } .btn:hover { filter: brightness(1.07); } #tabs button:not([aria-current]):hover { color: var(--ink); }
 }
+
+/* a lámpa- és csoportkártya teljes felülete megnyitja a lapot; a kapcsoló és a csúszka fölötte marad */
+.lamp { position: relative; cursor: pointer; } .lamp .open { position: static; } .lamp .open::after { content: ""; position: absolute; inset: 0; border-radius: inherit; z-index: 1; }
+.lamp .switch, .lamp .slider { position: relative; z-index: 2; }
