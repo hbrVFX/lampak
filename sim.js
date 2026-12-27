@@ -11,7 +11,7 @@
       send(op, m = {}) {
         const l = by(m.id);
         if (op === 'pick') { const x = lamps.find(x => !m.have.includes(x.id) && (!m.name || x.name === m.name)); return Promise.resolve(x ? { id: x.id, name: x.name } : null); }
-        if (op === 'connect' && l && !l.off) later(() => { l.up = true; cb({ ev: 'connected', id: l.id }); }, o.connect);
+        if (op === 'connect' && l) later(() => { if (l.off) return cb({ ev: 'disconnected', id: l.id, why: 'nem található' }); l.up = true; cb({ ev: 'connected', id: l.id }); }, o.connect);
         if (op === 'disconnect' && l) l.up = false;
         if (op === 'write' && l && l.up && !l.off) {
           const b = C.unhex(m.hex); self.log.push([l.id, m.hex]);

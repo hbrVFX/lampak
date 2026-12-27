@@ -51,6 +51,8 @@
     get pending() { return Object.keys(this.want).length > 0; }
 
     open() { this.keep = true; if (this.state === 'idle' || this.state === 'lost') this._connect(); }
+    // visszatérés a háttérből: azonnal újrapróbál, az élőnek látszó kapcsolatot pedig ellenőrzi
+    wake() { this.fails = 0; this.keep = true; if (this.state === 'ready') this._refresh(); else if (this.state !== 'connecting') { clearTimeout(this.timers.re); this._connect(); } }
     close() {
       this.keep = false; clearTimeout(this.timers.re); clearTimeout(this.timers.con); clearInterval(this.timers.poll);
       if (this.state !== 'idle') this.link.send('disconnect', { id: this.id });
@@ -58,14 +60,14 @@
     }
     _connect() {
       this.state = 'connecting'; this.link.send('connect', { id: this.id }); this.changed(this);
-      clearTimeout(this.timers.con); this.timers.con = setTimeout(() => this._lost(), 12000);
+      clearTimeout(this.timers.con); this.timers.con = setTimeout(() => this._lost(), 60000);
     }
     _drop(state) { this.state = state; this.gen = (this.gen || 0) + 1; if (this.wait) { const w = this.wait; this.wait = null; w(null); } this.busy = false; this.changed(this); }
     _lost() {
       clearTimeout(this.timers.con); clearInterval(this.timers.poll);
       this.link.send('disconnect', { id: this.id }); this._drop('lost'); this.fails++;
       clearTimeout(this.timers.re);
-      if (this.keep) this.timers.re = setTimeout(() => this._connect(), Math.min(this.fails * 400, 4000));
+      if (this.keep) this.timers.re = setTimeout(() => this._connect(), Math.min(this.fails * 700, 5000));
     }
     onConnected() {
       if (!this.keep) return this.link.send('disconnect', { id: this.id });
@@ -90,12 +92,12 @@
       if (this.wait && b[0] === this.key[0] && b[1] === this.key[1]) { const w = this.wait; this.wait = null; w(b); }
       if (b[0] === 0xAA) this.changed(this);
     }
-    // elküldi és megvárja a visszaigazolást; háromszor próbálja
+    // elküldi és megvárja a visszaigazolást; gyenge jelnél is kitart kb. 6 mp-ig, mert az újracsatlakozás lassabb
     async _ask(f) {
       const gen = this.gen;
-      for (let i = 0; i < 3; i++) {
+      for (let i = 0; i < 7; i++) {
         const got = await new Promise(res => {
-          this.key = f; const t = setTimeout(() => { if (this.wait === done) { this.wait = null; res(null); } }, 700);
+          this.key = f; const t = setTimeout(() => { if (this.wait === done) { this.wait = null; res(null); } }, 900);
           const done = v => { clearTimeout(t); res(v); };
           this.wait = done; this.link.send('write', { id: this.id, hex: hex(f) });
         });
@@ -171,10 +173,10 @@
 
   // --- hangulatok ---
   // álló:  { id, name, kind:'still', all?:{on,bri,rgb|k}, lamps?:{ lampId:{on,bri,rgb|k} } }
-  // mozgó: { id, name, kind:'flow', colors:[[r,g,b]...], bri, sec, shift }
+  // mozgó: { id, name, kind:'flow', colors:[[r,g,b]...], bri, sec, lag }  lag: ennyi mp-cel jár mindegyik lámpa az előző után
   const mix = (a, b, t) => a.map((v, i) => Math.round(v + (b[i] - v) * t));
   function flowColor(s, n, sec) {
-    const L = s.colors.length, p = ((sec / s.sec + (s.shift ? n : 0)) % L + L) % L, i = Math.floor(p), t = p - i;
+    const L = s.colors.length, lag = s.lag !== undefined ? s.lag : s.shift ? s.sec : 0, p = (((sec - n * lag) / s.sec) % L + L) % L, i = Math.floor(p), t = p - i;
     return mix(s.colors[i], s.colors[(i + 1) % L], t * t * (3 - 2 * t));
   }
   const target = (s, id, n) => s.kind === 'flow' ? { on: true, bri: s.bri, rgb: flowColor(s, n, 0) } : (s.lamps && s.lamps[id]) || s.all || null;
