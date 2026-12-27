@@ -1,7 +1,7 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.8.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.8.1', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -41,7 +41,7 @@
 
   // --- wifi (Govee-felhő) ---
   const KEYNAME = 'govee-kulcs' + (demo ? '-proba' : ''); let cloud = null, wantBle = null, keyBad = false;
-  const WHY = { kulcs: 'a Govee nem fogadta el a kulcsot', sok: 'túl sok kérés, várj egy percet', nincs: 'nem érhető el wifin. Van alatta áram?', halozat: 'nincs internetkapcsolat', hiba: 'a Govee hibát jelzett' };
+  const WHY = { kulcs: 'a Govee nem fogadta el a kulcsot', sok: 'túl sok kérés, várj egy percet', nap: 'elfogyott a Govee napi kerete. Bluetooth-on és a Govee appban továbbra is megy', nincs: 'nem érhető el wifin. Van alatta áram?', halozat: 'nincs internetkapcsolat', hiba: 'a Govee hibát jelzett' };
   function attach(l) { if (cloud && l.info.cloud) { l.net = new Net(cloud, l.info.cloud, () => sync(), e => { log(`${label(l)}: wifi, ${e.kind} ${e.message}`); if (e.kind === 'kulcs') { if (keyBad) return; keyBad = true; toast('A Govee nem fogadta el a kulcsot. Nézd meg a Beállításokban.'); } else toast(`${label(l)}: ${WHY[e.kind]}`); }); l.net.refresh(); } else l.net = null; }
   // a Govee napi keretének számlálója: ennek az eszköznek a mai kérései
   const COUNT = 'govee-szamlalo' + (demo ? '-proba' : ''), tally = { day: '', n: 0, get() { const d = new Date().toISOString().slice(0, 10); if (this.day !== d) { let o = null; try { o = JSON.parse(localStorage.getItem(COUNT)); } catch (e) { } this.day = d; this.n = o && o.day === d ? +o.n || 0 : 0; } return this.n; }, add() { this.n = this.get() + 1; if (this.n % 5 === 0) try { localStorage.setItem(COUNT, JSON.stringify({ day: this.day, n: this.n })); } catch (e) { } } };
@@ -121,11 +121,11 @@
       if (far.length) { wantBle = new Set(far.map(x => x.l.id)); toast(hasBle ? 'Van lámpa, ami nincs csatlakoztatva. Koppints a csatlakoztatás gombra.' : 'Van lámpa, ami nem megy wifin, az az első színen marad. Add meg a Govee-kulcsot, vagy használd Bluetooth-on.'); if (hasBle && tab !== 'home') { tab = 'home'; render(); } }
       const air = moves.filter(x => byWifi(x.l)).map(x => ({ net: x.l.net, track: x.track, skip: () => x.l.state === 'ready' }));
       if (air.length) {
-        const d = drift = new Drift(cloud, air, { stopped: () => { log('wifis mozgás leállt: napi keret'); toast('Mára elfogyóban a Govee kerete, ezért wifin leállítottam a mozgást. Kapcsolni továbbra is tudsz.'); } });
+        const d = drift = new Drift(cloud, air, { slowed: ms => log('Govee lassítást kért, új ütem: ' + ms + ' ms'), stopped: () => { log('wifis mozgás leállt: napi keret'); toast('Mára elfogyott vagy fogyóban van a Govee kerete, ezért wifin leállítottam a mozgást.'); } });
         if (!far.length && d.scale > 1.05) toast('Wifin lassabban úszik: a Govee korlátozza, milyen sűrűn válthat színt.');
       }
       // Bluetooth-on folyamatos; ha wifis lámpa is van, azok idejéhez igazodik, hogy együtt haladjanak
-      const t0 = Date.now(), mine = drift; flow = setInterval(() => moves.forEach(({ l, track }) => { if (l.state === 'ready' && !l.want.col && l.view.on) l.set({ rgb: C.trackColor(track, mine ? mine.clock : (Date.now() - t0) / 1000) }); }), 150);
+      const t0 = Date.now(), mine = drift; flow = setInterval(() => moves.forEach(({ l, track }) => { if (l.state === 'ready' && !l.want.col && l.view.on) l.set({ rgb: C.trackColor(track, mine ? mine.clock : (Date.now() - t0) / 1000, !!mine) }); }), 150);
     }
     sync();
   }

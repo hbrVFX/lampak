@@ -43,7 +43,7 @@
       await new Promise(r => setTimeout(r, o.delay)); if (f.down) throw new TypeError('Failed to fetch'); f.calls.push(url.split('/').pop());
       const send = (status, j) => ({ status, json: async () => j, headers: { get: () => null } });
       if (p.headers['Govee-API-Key'] !== o.key) return send(401, { message: 'Unauthorized' });
-      if (f.block > 0) { f.block--; return send(429, {}); }
+      if (f.day) return send(429, { message: 'rate limited! the limit is 10000 requests every 24 hours.' }); if (f.block > 0) { f.block--; return send(429, {}); }
       if (/user\/devices$/.test(url)) return send(200, { code: 200, message: 'success', data: devs });
       const q = JSON.parse(p.body).payload, d = devs.find(d => d.device === q.device && d.sku === q.sku); if (!d) return send(400, { code: 400, msg: 'devices not exist' });
       if (/scenes$/.test(url)) {

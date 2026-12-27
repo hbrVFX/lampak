@@ -207,10 +207,10 @@
     Object.keys(m).forEach(k => { if (!k.startsWith('g:')) out[k] = m[k]; }); return { ...s, [key]: out };
   }
   const stepOf = t => Math.max(.2, t.sec + (t.hold || 0));
-  function trackColor(t, time) {
+  function trackColor(t, time, even) { // even: egyenletes átúszás lágyítás nélkül (wifin így egyformák a lépések)
     const L = t.colors.length; if (L < 2) return t.colors[0];
     const step = stepOf(t), hold = t.hold || 0, p = (((time - (t.delay || 0)) / step) % L + L) % L, i = Math.floor(p) % L, x = (p - Math.floor(p)) * step, u = x < hold || !t.sec ? 0 : clamp((x - hold) / t.sec, 0, 1);
-    return mix(t.colors[i], t.colors[(i + 1) % L], u * u * (3 - 2 * u));
+    return mix(t.colors[i], t.colors[(i + 1) % L], even ? u : u * u * (3 - 2 * u));
   }
   const flowColor = (s, n, sec) => trackColor(trackOf(s, null, n), sec);
   function target(s, id, n) {

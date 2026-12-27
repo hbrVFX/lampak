@@ -2,7 +2,7 @@
 (function (root) {
   const C = root.Core || require('./core.js'), API = 'https://openapi.api.govee.com/router/api/v1', sleep = ms => new Promise(r => setTimeout(r, ms));
   const CAP = { on: ['devices.capabilities.on_off', 'powerSwitch'], bri: ['devices.capabilities.range', 'brightness'], rgb: ['devices.capabilities.color_setting', 'colorRgb'], k: ['devices.capabilities.color_setting', 'colorTemperatureK'] };
-  const fail = (kind, msg) => Object.assign(new Error(msg || kind), { kind }); // kind: kulcs | sok | nincs | halozat | hiba
+  const fail = (kind, msg) => Object.assign(new Error(msg || kind), { kind }); // kind: kulcs | sok | nap | nincs | halozat | hiba
 
   class Cloud {
     constructor(key, o = {}) { this.key = key; this.fetch = o.fetch || ((u, p) => fetch(u, p)); this.pause = o.pause || 15000; this.until = 0; this.n = 0; let used = 0; this.tally = o.tally || { get: () => used, add: () => { used++; } }; } // tally: a mai kérések száma
@@ -16,7 +16,10 @@
       const code = r.status !== 200 ? r.status : j && j.code !== undefined ? +j.code : 200, msg = String((j && (j.message || j.msg)) || '');
       if (code === 200) return j;
       if (code === 401 || code === 403) throw fail('kulcs', msg);
-      if (code === 429) { this.until = Date.now() + (+(r.headers && r.headers.get('Retry-After')) * 1000 || this.pause); throw fail('sok', msg); }
+      if (code === 429) {
+        const ms = +(r.headers && r.headers.get('Retry-After')) * 1000 || this.pause; if (ms > 600000 || /10,?000|24 hours|per day/i.test(msg)) throw fail('nap', msg); // elfogyott a napi keret: nincs mire várni
+        this.until = Date.now() + ms; throw fail('sok', msg);
+      }
       throw fail(/offline|not exist/i.test(msg) ? 'nincs' : 'hiba', code + ' ' + msg);
     }
     // csak a vezérelhető lámpák; a csoportokat és más eszközöket kihagyja
@@ -62,7 +65,7 @@
         } catch (e) {
           if (e.kind === 'sok' && ++tries < 5) { this.waiting = true; this.changed(); await sleep(50); continue; } // a call() kivárja a szünetet
           if (e.kind === 'halozat' && ++tries < 3) { await sleep(1000); continue; }
-          this.want = {}; this.state = e.kind; this.failed(e); this.changed(); // nem hajtjuk végre percekkel később, amikor már senki nem várja
+          this.want = {}; if (e.kind !== 'nap') this.state = e.kind; this.failed(e); this.changed(); // nem hajtjuk végre percekkel később, amikor már senki nem várja
         } finally { this.waiting = false; }
       }
       this.busy = false;
@@ -86,7 +89,7 @@
         const k = num(v.colorTemperatureK) || 0, c = num(v.colorRgb);
         // effekt közben a felhő egy állandó színt ad vissza; ha az megváltozik, máshol állítottak színt
         if (r.fx) { const now = k + '/' + c; if (!this.seen) this.seen = now; if (this.seen === now && r.on) return; r.fx = null; } r.k = k; r.rgb = k ? C.kelvinRgb(k) : c ? [c >> 16 & 255, c >> 8 & 255, c & 255] : null;
-      } catch (e) { if (e.kind !== 'sok') { this.state = e.kind; if (e.kind === 'kulcs') this.failed(e); } } finally { this.asking = false; this.changed(); }
+      } catch (e) { if (e.kind !== 'sok' && e.kind !== 'nap') { this.state = e.kind; if (e.kind === 'kulcs') this.failed(e); } } finally { this.asking = false; this.changed(); }
     }
   }
 
@@ -95,23 +98,25 @@
   // items: [{ net, track, skip?() }]; clock: a hangulat ideje mp-ben
   class Drift {
     constructor(cloud, items, o = {}) {
-      Object.assign(this, { cloud, items, min: 2000, per: 750, limit: 8000, stopped: () => {}, clock: 0, slow: 0 }, o);
-      this.last = Date.now(); this.items.forEach((x, i) => { x.due = this.last + this.pace * (i + 1) / this.items.length; }); this.t = setInterval(() => this.tick(), o.every || 200);
+      Object.assign(this, { cloud, items, min: 1000, per: 250, limit: 9500, stopped: () => {}, slowed: () => {}, clock: 0, slow: 0 }, o);
+      this.last = Date.now(); this.items.forEach((x, i) => { x.due = this.last + this.pace * (i + 1) / this.items.length; }); this.t = setInterval(() => this.tick(), o.every || 100);
     }
     get live() { return this.items.filter(x => x.net.ok && x.net.real.on && !(x.skip && x.skip())); }
-    get pace() { return Math.max(this.min, this.live.length * this.per, this.slow); }
-    get scale() { return Math.max(1, ...this.live.map(x => 2 * this.pace / 1000 / C.stepOf(x.track))); }
+    get pace() { return Math.max(Math.max(this.min, this.live.length * this.per) * (this.cloud.tally.get() > this.limit / 2 ? 2 : 1), this.slow); } // a napi keret felénél ritkít
+    // egy átúszásra legalább 4 lépés jusson, különben ugrásnak látszik; a hosszan álló, gyorsan váltó hangulatnál elég, hogy egy szín se maradjon ki
+    get scale() { const p = this.pace / 1000; return Math.max(1, ...this.live.map(({ track: t }) => Math.max(2 * p / C.stepOf(t), t.sec > 0 && t.sec * 4 >= (t.hold || 0) ? 4 * p / t.sec : 0))); }
     stop() { clearInterval(this.t); this.t = null; }
     tick() {
-      const now = Date.now(); this.clock += (now - this.last) / 1000 / this.scale; this.last = now;
-      if (this.cloud.until > now) return;
+      const now = Date.now(), dt = Math.min(now - this.last, 1500); this.last = now;
+      if (this.cloud.until > now) return; // szünetben az idő is áll, hogy utána ne ugorjon a szín
+      this.clock += dt / 1000 / this.scale;
       if (this.cloud.tally.get() >= this.limit) { this.stop(); return this.stopped(); }
       const pace = this.pace;
       this.live.forEach(x => {
-        if (x.due > now || x.net.busy || x.net.pending) return; const c = C.trackColor(x.track, this.clock), r = x.net.real;
-        if (r.rgb && !r.k && c.every((v, i) => Math.abs(v - r.rgb[i]) < 4)) return;
-        x.due = now + pace;
-        x.net.drift(c).then(e => { if (e === 'sok') this.slow = Math.min(15000, pace * 1.5); else if (e) x.due = Date.now() + 60000; });
+        if (x.due > now || x.net.busy || x.net.pending) return; const c = C.trackColor(x.track, this.clock, true), r = x.net.real, end = x.track.colors.some(k => k.every((v, i) => v === c[i]));
+        if (r.rgb && !r.k && c.every((v, i) => Math.abs(v - r.rgb[i]) < (end ? 1 : 12))) return; // apró változásért nem küld, de a kitartott színt pontosan eléri
+        x.due = Math.max(x.due + pace, now + pace / 2); // egyenletes ütem
+        x.net.drift(c).then(e => { if (e === 'nap') { if (this.t) { this.stop(); this.stopped(); } } else if (e === 'sok') { this.slow = Math.min(15000, pace * 1.5); this.slowed(this.slow); } else if (e) x.due = Date.now() + 60000; });
       });
     }
   }
