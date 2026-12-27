@@ -1,7 +1,7 @@
 // Felület. A lámpák állapota mindig a Core.Lamp.view-ból jön, itt semmi nem tárolja külön.
 (function () {
   'use strict';
-  const VERSION = '0.5.0', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
+  const VERSION = '0.5.1', KEY = 'lampak-v1', $ = s => document.querySelector(s), C = Core;
   const demo = location.search.includes('demo'), hasBle = demo || !!navigator.bluetooth;
   const link = demo ? Sim({ forget: location.search.includes('ujra') }) : hasBle ? WebBle() : { on() {}, async send(op) { if (op === 'pick') throw new Error('nincs Bluetooth'); } }; // Safariban csak a wifi megy
   const icon = d => `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
@@ -189,7 +189,7 @@
       const e = document.createElement('div'); e.className = 'card lamp';
       e.innerHTML = `<div class="top"><span class="bulb">${I.bulb}</span><button class="switch" role="switch"></button></div><button class="open"><span class="name"></span><span class="dim"></span></button><div></div>`;
       const sw = e.querySelector('.switch'), sl = slider(e.lastChild, { label: 'Fényerő, ' + label(l), text: v => v + '%', set: v => user(l, { bri: v }) });
-      e.querySelector('.open').onclick = () => hasBle && !l.usable && !l.net && stuck(l) ? repick(l) : openLamp(l); sw.onclick = () => user(l, { on: !l.view.on }); sw.setAttribute('aria-label', label(l));
+      e.querySelector('.open').onclick = () => openLamp(l); sw.onclick = () => user(l, { on: !l.view.on }); sw.setAttribute('aria-label', label(l));
       cards[l.id] = { e, sw, sl, n: e.querySelector('.name'), s: e.querySelector('.dim') }; $('#list').append(e);
     });
     const tile = (box, id, icon, text, f) => { const b = document.createElement('button'); b.className = 'tile'; b.id = id; b.innerHTML = icon + text; b.onclick = f; box.append(b); };
@@ -269,14 +269,14 @@
     $('#cp').onclick = async () => { try { await navigator.clipboard.writeText('Lámpák ' + VERSION + '\n' + navigator.userAgent + '\n' + logs.join('\n')); toast('Kimásolva.'); } catch (e) { toast('Nem sikerült. Jelöld ki kézzel a szöveget.'); } };
   }
   function openLamp(l, fresh) {
-    const e = openSheet(fresh ? 'Hogy hívjuk?' : label(l), `<p class="dim" id="st"></p><div class="rename">${I.pen}<input type="text" id="nm" maxlength="24" aria-label="A lámpa neve" enterkeyhint="done"></div>${fresh ? `<div class="ideas">${['Nappali', 'Hálószoba', 'Íróasztal', 'Állólámpa', 'Konyha'].map(n => `<button class="pick">${n}</button>`).join('')}</div>` : ''}<div id="pk"></div>${lamps.length > 1 ? '<button class="btn alt" id="copy">Ugyanez az összes lámpára</button>' : ''}<p class="dim" style="margin-top:14px;text-align:center">${esc(l.info.name)}${l.net ? ' · wifi' : ''}</p>${hasBle && l.net && l.state !== 'ready' ? '<button class="btn alt" id="bt">Csatlakozás Bluetooth-on is</button>' : ''}<button class="btn del" id="rm">Lámpa eltávolítása</button>`);
+    const e = openSheet(fresh ? 'Hogy hívjuk?' : label(l), `<p class="dim" id="st"></p>${hasBle && !fresh && !l.net && l.state !== 'ready' ? '<button class="btn" id="bt" style="margin:12px 0">Csatlakozás Bluetooth-on</button>' : ''}<div class="rename">${I.pen}<input type="text" id="nm" maxlength="24" aria-label="A lámpa neve" enterkeyhint="done"></div>${fresh ? `<div class="ideas">${['Nappali', 'Hálószoba', 'Íróasztal', 'Állólámpa', 'Konyha'].map(n => `<button class="pick">${n}</button>`).join('')}</div>` : ''}<div id="pk"></div>${lamps.length > 1 ? '<button class="btn alt" id="copy">Ugyanez az összes lámpára</button>' : ''}<p class="dim" style="margin-top:14px;text-align:center">${esc(l.info.name)}${l.net ? ' · wifi' : ''}</p>${hasBle && l.net && l.state !== 'ready' ? '<button class="btn alt" id="bt">Csatlakozás Bluetooth-on is</button>' : ''}<button class="btn del" id="rm">Lámpa eltávolítása</button>`);
     const show = picker($('#pk'), () => l.view, p => user(l, p)); sheet.sync = () => { const s = status(l); if ($('#st').dataset.v !== s) { $('#st').innerHTML = s; $('#st').dataset.v = s; } show(); }; sheet.sync();
     const nm = $('#nm'), named = n => { n = n.trim(); if (n) { l.info.label = n; save(); e.querySelector('h1').textContent = n; } }; nm.value = label(l);
     nm.oninput = () => named(nm.value); nm.onblur = () => { nm.value = label(l); }; nm.onkeydown = ev => { if (ev.key === 'Enter') nm.blur(); };
     e.querySelectorAll('.ideas button').forEach(b => b.onclick = () => { nm.value = b.textContent; named(nm.value); });
     if ($('#bt')) $('#bt').onclick = () => { closeSheet(); repick(l); };
     if ($('#copy')) $('#copy').onclick = () => { const v = l.view; stopFlow(); active = null; lamps.forEach(x => { if (x !== l) x.set({ on: true, bri: v.bri, ...(v.k ? { k: v.k } : { rgb: colorOf(v) }) }); }); toast('Átvitte a többi lámpa is.'); };
-    $('#rm').onclick = () => { if (!confirm(`Eltávolítod: ${label(l)}? A lámpa saját időzítései megmaradnak benne.`)) return; l.close(); lamps = lamps.filter(x => x !== l); store.lamps = store.lamps.filter(x => x.id !== l.id); store.groups.forEach(g => { g.lamps = g.lamps.filter(i => i !== l.id); }); store.groups = store.groups.filter(g => g.lamps.length); save(); closeSheet(); };
+    $('#rm').onclick = () => { if (!confirm(`Eltávolítod: ${label(l)}? A lámpa saját időzítései megmaradnak benne.`)) return; l.close(); needPick.delete(l.id); lamps = lamps.filter(x => x !== l); store.lamps = store.lamps.filter(x => x.id !== l.id); store.groups.forEach(g => { g.lamps = g.lamps.filter(i => i !== l.id); }); store.groups = store.groups.filter(g => g.lamps.length); save(); closeSheet(); };
   }
 
   function openGroup(g) {
