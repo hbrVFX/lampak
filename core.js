@@ -35,42 +35,58 @@
   const colFrame = s => s.k ? F.k(s.k) : F.rgb(s.rgb);
   const sameCol = (a, b) => !!a && !!b && (a.k || 0) === (b.k || 0) && (a.k ? true : !!a.rgb && !!b.rgb && a.rgb.every((v, i) => v === b.rgb[i]));
 
+  // új kívánság a régire: a kikapcsolás mindent felülír, a fényerő és a szín bekapcsol
+  function merge(want, p) {
+    if (p.on === false) return { on: false };
+    const w = want.on === false ? {} : want;
+    if (p.on) w.on = true;
+    if (p.bri) w.bri = clamp(Math.round(p.bri), 1, 100);
+    if (p.k) w.col = { k: Math.round(p.k), rgb: kelvinRgb(p.k) }; else if (p.rgb) w.col = { rgb: p.rgb.slice(), k: 0 };
+    if (p.bri || p.k || p.rgb) w.on = true; // a lámpa ezektől magától is bekapcsol
+    return w;
+  }
+  // Egy lámpa: Bluetooth, ha él a kapcsolat, különben a felhő (net), ha van.
   class Lamp {
     constructor(info, link, changed) {
       this.info = info; this.link = link; this.changed = changed;
       this.real = {}; this.want = {}; this.slots = null; this.jobs = []; this.state = 'idle'; // idle | connecting | ready | lost
       this.wait = null; this.fails = 0; this.keep = false; this.busy = false; this.timers = {};
-      this.gap = modelOf(info.name) === 'H6004' ? 350 : 80; this.lastTune = 0; // a H6004 azonnal visszaigazol, de lassan hajtja végre, sűrű parancsoknál sorban állnak nála
+      this.lastTune = 0; // a H6004 azonnal visszaigazol, de lassan hajtja végre, sűrű parancsoknál sorban állnak nála
     }
     get id() { return this.info.id; }
+    get gap() { return modelOf(this.info.name) === 'H6004' ? 350 : 80; }
+    get bid() { return this.info.ble || (this.info.id.startsWith('w:') ? null : this.info.id); } // Bluetooth-név; csak wifis lámpánál nincs
+    get wifi() { return this.state !== 'ready' && !!this.net && this.net.ok; }
+    get usable() { return this.state === 'ready' || this.wifi; }
     // amit a felület mutat: a kívánság, amíg úton van, különben a lámpa valós állapota
     get view() {
-      const w = this.want, r = this.real, c = w.col || r;
+      const s = this.state !== 'ready' && this.net && (this.net.ok || this.net.pending) ? this.net : this, w = s.want, r = s.real, c = w.col || r;
       return { on: w.on !== undefined ? w.on : !!r.on, bri: w.bri || r.bri || 100, rgb: c.rgb, k: c.k, known: r.on !== undefined };
     }
-    get pending() { return Object.keys(this.want).length > 0; }
+    get pending() { return Object.keys(this.want).length > 0 || (this.wifi && this.net.pending); }
 
-    open() { this.keep = true; if (this.state === 'idle' || this.state === 'lost') this._connect(); }
+    open() { if (!this.bid) return; this.keep = true; if (this.state === 'idle' || this.state === 'lost') this._connect(); }
     // visszatérés a háttérből: azonnal újrapróbál, az élőnek látszó kapcsolatot pedig ellenőrzi
-    wake() { this.fails = 0; this.keep = true; if (this.state === 'ready') this._refresh(); else if (this.state !== 'connecting') { clearTimeout(this.timers.re); this._connect(); } }
+    wake() { if (this.net && this.state !== 'ready') this.net.refresh(); if (!this.bid) return; this.fails = 0; this.keep = true; if (this.state === 'ready') this._refresh(); else if (this.state !== 'connecting') { clearTimeout(this.timers.re); this._connect(); } }
     close() {
       this.keep = false; clearTimeout(this.timers.re); clearTimeout(this.timers.con); clearInterval(this.timers.poll);
-      if (this.state !== 'idle') this.link.send('disconnect', { id: this.id });
+      if (this.state !== 'idle') this.link.send('disconnect', { id: this.bid });
       this._drop('idle');
     }
     _connect() {
-      this.state = 'connecting'; this.link.send('connect', { id: this.id }); this.changed(this);
+      this.state = 'connecting'; this.link.send('connect', { id: this.bid }); this.changed(this);
       clearTimeout(this.timers.con); this.timers.con = setTimeout(() => this._lost(), 60000);
     }
     _drop(state) { this.state = state; this.gen = (this.gen || 0) + 1; if (this.wait) { const w = this.wait; this.wait = null; w(null); } this.busy = false; this.changed(this); }
     _lost() {
       clearTimeout(this.timers.con); clearInterval(this.timers.poll);
-      this.link.send('disconnect', { id: this.id }); this._drop('lost'); this.fails++;
+      this.link.send('disconnect', { id: this.bid }); this._drop('lost'); this.fails++;
+      if (this.net && this.net.ok && Object.keys(this.want).length) { const w = this.want; this.want = {}; this.net.set({ on: w.on, bri: w.bri, ...(w.col || {}) }); } // a félbemaradt kérést a wifi viszi tovább
       clearTimeout(this.timers.re);
       if (this.keep) this.timers.re = setTimeout(() => this._connect(), Math.min(this.fails * 700, 5000));
     }
     onConnected() {
-      if (!this.keep) return this.link.send('disconnect', { id: this.id });
+      if (!this.keep) return this.link.send('disconnect', { id: this.bid });
       if (this.state === 'ready') return;
       this.sync = true;
       clearTimeout(this.timers.con); this.state = 'ready'; this.changed(this);
@@ -99,7 +115,7 @@
         const got = await new Promise(res => {
           this.key = f; const t = setTimeout(() => { if (this.wait === done) { this.wait = null; res(null); } }, 900);
           const done = v => { clearTimeout(t); res(v); };
-          this.wait = done; this.link.send('write', { id: this.id, hex: hex(f) });
+          this.wait = done; this.link.send('write', { id: this.bid, hex: hex(f) });
         });
         if (this.gen !== gen || this.state !== 'ready') return false;
         if (got) return true;
@@ -114,13 +130,8 @@
     _refresh() { this.ask = true; this._pump(); }
 
     set(p) {
-      if (p.on === false) this.want = { on: false };
-      else {
-        if (p.on) this.want.on = true;
-        if (p.bri) this.want.bri = clamp(Math.round(p.bri), 1, 100);
-        if (p.k) this.want.col = { k: Math.round(p.k), rgb: kelvinRgb(p.k) }; else if (p.rgb) this.want.col = { rgb: p.rgb.slice(), k: 0 };
-        if (p.bri || p.k || p.rgb) this.want.on = true; // a lámpa ezektől magától is bekapcsol
-      }
+      if (this.state !== 'ready' && this.net && this.net.state !== 'kulcs') { this.want = {}; return this.net.set(p); }
+      this.want = merge(this.want, p);
       this.changed(this); this._pump();
       if (this.state === 'lost' && this.keep) { clearTimeout(this.timers.re); this._connect(); }
     }
@@ -181,6 +192,6 @@
   }
   const target = (s, id, n) => s.kind === 'flow' ? { on: true, bri: s.bri, rgb: flowColor(s, n, 0) } : (s.lamps && s.lamps[id]) || s.all || null;
 
-  root.Core = { Lamp, F, frame, hex, unhex, kelvinRgb, isGovee, modelOf, clamp, flowColor, target, sameCol };
+  root.Core = { Lamp, merge, F, frame, hex, unhex, kelvinRgb, isGovee, modelOf, clamp, flowColor, target, sameCol };
   if (typeof module !== 'undefined') module.exports = root.Core;
 })(typeof window !== 'undefined' ? window : globalThis);

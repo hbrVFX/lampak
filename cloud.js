@@ -1,0 +1,81 @@
+// Wifis vezérlés a Govee hivatalos felhőjén át (openapi.api.govee.com). A kulcs csak ezen a telefonon van, és csak a Govee-nak megy el.
+(function (root) {
+  const C = root.Core || require('./core.js'), API = 'https://openapi.api.govee.com/router/api/v1', sleep = ms => new Promise(r => setTimeout(r, ms));
+  const CAP = { on: ['devices.capabilities.on_off', 'powerSwitch'], bri: ['devices.capabilities.range', 'brightness'], rgb: ['devices.capabilities.color_setting', 'colorRgb'], k: ['devices.capabilities.color_setting', 'colorTemperatureK'] };
+  const fail = (kind, msg) => Object.assign(new Error(msg || kind), { kind }); // kind: kulcs | sok | nincs | halozat | hiba
+
+  class Cloud {
+    constructor(key, o = {}) { this.key = key; this.fetch = o.fetch || ((u, p) => fetch(u, p)); this.pause = o.pause || 15000; this.until = 0; this.n = 0; }
+    async call(path, body) {
+      const w = this.until - Date.now(); if (w > 0) await sleep(w);
+      const ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 12000); let r, j;
+      try {
+        r = await this.fetch(API + path, { method: body ? 'POST' : 'GET', headers: { 'Govee-API-Key': this.key, 'Content-Type': 'application/json' }, body: body && JSON.stringify({ requestId: 'l' + Date.now() + '-' + ++this.n, payload: body }), signal: ctl.signal, credentials: 'omit', referrerPolicy: 'no-referrer' });
+        j = await r.json().catch(() => ({}));
+      } catch (e) { throw fail('halozat'); } finally { clearTimeout(t); }
+      const code = r.status !== 200 ? r.status : j && j.code !== undefined ? +j.code : 200, msg = String((j && (j.message || j.msg)) || '');
+      if (code === 200) return j;
+      if (code === 401 || code === 403) throw fail('kulcs', msg);
+      if (code === 429) { this.until = Date.now() + (+(r.headers && r.headers.get('Retry-After')) * 1000 || this.pause); throw fail('sok', msg); }
+      throw fail(/offline|not exist/i.test(msg) ? 'nincs' : 'hiba', code + ' ' + msg);
+    }
+    // csak a vezérelhető lámpák; a csoportokat és más eszközöket kihagyja
+    async lights() {
+      const j = await this.call('/user/devices');
+      return (j.data || []).filter(d => /^H[0-9A-F]{4}$/i.test(d.sku) && d.device && (d.capabilities || []).some(c => c.instance === 'powerSwitch') && d.capabilities.some(c => c.instance === 'colorRgb' || c.instance === 'brightness')).map(d => ({ sku: d.sku, device: d.device, name: d.deviceName || d.sku }));
+    }
+  }
+
+  // Egy lámpa a felhőn át: azonnal mutatja a kívánságot, és mindig csak a legutolsót küldi el.
+  class Net {
+    constructor(cloud, dev, changed, failed) { this.cloud = cloud; this.dev = { sku: dev.sku, device: dev.device }; this.changed = changed; this.failed = failed || (() => {}); this.real = {}; this.want = {}; this.state = 'uj'; this.busy = false; this.seq = 0; this.sentAt = 0; }
+    get ok() { return this.state === 'jo'; }
+    get pending() { return Object.keys(this.want).length > 0; }
+    set(p) {
+      this.want = C.merge(this.want, p); this.seq++; this.changed(); clearTimeout(this.t);
+      this.t = setTimeout(() => this._pump(), p.on !== undefined && !p.bri ? 0 : 250); // húzás közben kivárja a végét
+    }
+    async _send(cap, value) {
+      this.sentAt = Date.now(); const [type, instance] = CAP[cap];
+      await this.cloud.call('/device/control', { ...this.dev, capability: { type, instance, value } }); this.sentAt = Date.now();
+    }
+    async _pump() {
+      if (this.busy) return; this.busy = true; let tries = 0;
+      while (this.pending) {
+        const w = this.want, r = this.real;
+        try {
+          if (w.on === false) { if (r.on !== false) await this._send('on', 0); r.on = false; if (this.want === w) this.want = {}; }
+          else if (w.on && !r.on) { await this._send('on', 1); r.on = true; if (this.want === w) delete w.on; }
+          else if (w.bri) { const v = w.bri; if (r.bri !== v) await this._send('bri', v); r.bri = v; if (w.bri === v) delete w.bri; }
+          else if (w.col) { const c = w.col; if (!C.sameCol(r, c)) await (c.k ? this._send('k', c.k) : this._send('rgb', c.rgb[0] << 16 | c.rgb[1] << 8 | c.rgb[2])); r.rgb = c.rgb; r.k = c.k; if (w.col === c) delete w.col; }
+          else delete w.on;
+          this.state = 'jo'; tries = 0; this.changed();
+        } catch (e) {
+          if (e.kind === 'sok' && ++tries < 5) { this.waiting = true; this.changed(); await sleep(50); continue; } // a call() kivárja a szünetet
+          if (e.kind === 'halozat' && ++tries < 3) { await sleep(1000); continue; }
+          this.want = {}; this.state = e.kind; this.failed(e); this.changed(); // nem hajtjuk végre percekkel később, amikor már senki nem várja
+        } finally { this.waiting = false; }
+      }
+      this.busy = false;
+    }
+    async refresh() {
+      if (this.asking || this.pending || Date.now() - this.sentAt < 5000) return; // a felhő pár mp-ig még a régi állapotot adja vissza
+      this.asking = true; const seq = this.seq;
+      try {
+        const j = await this.cloud.call('/device/state', this.dev), v = {}; ((j.payload && j.payload.capabilities) || []).forEach(c => { v[c.instance] = c.state && c.state.value; });
+        if (seq !== this.seq) return;
+        const num = x => typeof x === 'number' ? x : undefined, on = v.powerSwitch === true ? 1 : num(v.powerSwitch), r = this.real;
+        this.state = v.online === false || on === undefined ? 'nincs' : 'jo';
+        if (on !== undefined) r.on = on === 1; if (num(v.brightness) > 0) r.bri = v.brightness;
+        const k = num(v.colorTemperatureK) || 0, c = num(v.colorRgb); r.k = k; r.rgb = k ? C.kelvinRgb(k) : c ? [c >> 16 & 255, c >> 8 & 255, c & 255] : null;
+      } catch (e) { if (e.kind !== 'sok') { this.state = e.kind; if (e.kind === 'kulcs') this.failed(e); } } finally { this.asking = false; this.changed(); }
+    }
+  }
+
+  // "GVH600D0003" és { sku:'H600D', device:'11:22:C0:EB:32:C1:00:03' } ugyanaz a lámpa: a név vége az azonosító vége (pár típusnál eggyel több)
+  function same(name, dev) {
+    if (!name || C.modelOf(name) !== dev.sku) return false; const end = /([0-9A-F]{4})$/i.exec(name), h = dev.device.replace(/:/g, '').slice(-4); if (!end || h.length < 4) return false;
+    const d = parseInt(end[1], 16) - parseInt(h, 16); return d === 0 || d === 1;
+  }
+  Object.assign(root, { Cloud, Net, sameLamp: same }); if (typeof module !== 'undefined') module.exports = { Cloud, Net, same };
+})(typeof window !== 'undefined' ? window : globalThis);

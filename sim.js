@@ -10,7 +10,7 @@
       lamps, log: [], on(f) { cb = f; }, emit: m => cb(m),
       send(op, m = {}) {
         const l = by(m.id);
-        if (op === 'pick') { const x = lamps.find(x => !m.have.includes(x.id) && (!m.name || x.name === m.name)); if (x) picked.add(x.id); return Promise.resolve(x ? { id: x.id, name: x.name } : null); }
+        if (op === 'pick') { const x = lamps.find(x => !m.have.includes(x.id) && (!m.name || x.name === m.name) && (!m.sku || x.name.includes(m.sku))); if (x) picked.add(x.id); return Promise.resolve(x ? { id: x.id, name: x.name } : null); }
         if (op === 'connect' && l) later(() => { if (o.forget && !picked.has(l.id)) return cb({ ev: 'needpick', id: l.id }); if (l.off) return cb({ ev: 'disconnected', id: l.id, why: 'nem található' }); l.up = true; cb({ ev: 'connected', id: l.id }); }, o.connect);
         if (op === 'disconnect' && l) l.up = false;
         if (op === 'write' && l && l.up && !l.off) {
@@ -29,4 +29,26 @@
     return self;
   }
   root.Sim = Sim; if (typeof module !== 'undefined') module.exports = Sim;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+// Szimulált Govee-felhő: a fetch helyére tehető.
+(function (root) {
+  root.SimCloud = function (o) {
+    o = Object.assign({ delay: 150, key: 'jo', limit: 100 }, o); const cap = (type, instance) => ({ type: 'devices.capabilities.' + type, instance });
+    const mk = (sku, device, deviceName, on, brightness, colorRgb) => ({ sku, device, deviceName, type: 'devices.types.light', online: true, v: { powerSwitch: on, brightness, colorRgb, colorTemperatureK: 0 }, capabilities: [cap('on_off', 'powerSwitch'), cap('range', 'brightness'), cap('color_setting', 'colorRgb'), cap('color_setting', 'colorTemperatureK')] });
+    const devs = [mk('H6004', '11:22:C0:EB:32:C1:00:01', 'Nappali lámpa', 1, 60, 0xFF7F00), mk('H600D', '11:22:C0:EB:32:C1:00:02', 'Állólámpa', 1, 50, 0x00B4FF), mk('H600D', '11:22:C0:EB:32:C1:00:03', 'Íróasztal', 0, 40, 0xFF3C3C),
+      { sku: 'BaseGroup', device: '123', deviceName: 'Csoport', capabilities: [cap('on_off', 'powerSwitch')] }, { sku: 'H5179', device: '1:2:3:4:5:6:7:8', deviceName: 'Hőmérő', capabilities: [cap('property', 'sensorTemperature')] }];
+    const f = async (url, p) => {
+      await new Promise(r => setTimeout(r, o.delay)); if (f.down) throw new TypeError('Failed to fetch'); f.calls.push(url.split('/').pop());
+      const send = (status, j) => ({ status, json: async () => j, headers: { get: () => null } });
+      if (p.headers['Govee-API-Key'] !== o.key) return send(401, { message: 'Unauthorized' });
+      if (f.block > 0) { f.block--; return send(429, {}); }
+      if (/user\/devices$/.test(url)) return send(200, { code: 200, message: 'success', data: devs });
+      const q = JSON.parse(p.body).payload, d = devs.find(d => d.device === q.device && d.sku === q.sku); if (!d) return send(400, { code: 400, msg: 'devices not exist' });
+      if (/state$/.test(url)) return send(200, { code: 200, msg: 'success', payload: { capabilities: [{ instance: 'online', state: { value: d.online } }, ...Object.entries(d.v).map(([instance, value]) => ({ instance, state: { value } }))] } });
+      if (!d.online) return send(200, { code: 400, msg: 'device offline' });
+      const c = q.capability; d.v[c.instance] = c.value; if (c.instance === 'colorRgb') d.v.colorTemperatureK = 0; f.sent.push([d.device.slice(-2), c.instance, c.value]); return send(200, { code: 200, msg: 'success' });
+    };
+    return Object.assign(f, { devs, calls: [], sent: [], block: 0, down: false });
+  }; if (typeof module !== 'undefined') module.exports.SimCloud = root.SimCloud;
 })(typeof window !== 'undefined' ? window : globalThis);
