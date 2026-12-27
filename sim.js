@@ -4,14 +4,14 @@
     o = Object.assign({ loss: 0, delay: 60, connect: 900 }, o); const C = root.Core || require('./core.js');
     const mk = (id, name, rssi, on, bri, rgb) => ({ id, name, rssi, on, bri, rgb, k: 0, up: false, off: false, t: [0, 0, 0, 0x80, 0, 0, 0, 0x80, 0, 0, 0, 0x80, 0, 0, 0, 0x80] });
     const lamps = o.lamps || [mk('s1', 'ihoment_H6004_0001', -80, true, 60, [255, 127, 0]), mk('s2', 'GVH600D0002', -88, true, 50, [0, 180, 255]), mk('s3', 'GVH600D0003', -74, false, 40, [255, 60, 60]), mk('s4', 'GVH60080004', -93, false, 80, [255, 255, 255])];
-    let cb = () => {}; const by = id => lamps.find(l => l.id === id), later = (f, ms) => setTimeout(f, ms);
+    let cb = () => {}; /* forget: újranyitáskor minden lámpát újra ki kell választani, mint a Bluefyban */ const picked = new Set(); const by = id => lamps.find(l => l.id === id), later = (f, ms) => setTimeout(f, ms);
     const say = (l, ...b) => { if (Math.random() >= o.loss) later(() => l.up && cb({ ev: 'data', id: l.id, hex: C.hex(C.frame(...b)) }), o.delay); };
     const self = {
       lamps, log: [], on(f) { cb = f; }, emit: m => cb(m),
       send(op, m = {}) {
         const l = by(m.id);
-        if (op === 'pick') { const x = lamps.find(x => !m.have.includes(x.id) && (!m.name || x.name === m.name)); return Promise.resolve(x ? { id: x.id, name: x.name } : null); }
-        if (op === 'connect' && l) later(() => { if (l.off) return cb({ ev: 'disconnected', id: l.id, why: 'nem található' }); l.up = true; cb({ ev: 'connected', id: l.id }); }, o.connect);
+        if (op === 'pick') { const x = lamps.find(x => !m.have.includes(x.id) && (!m.name || x.name === m.name)); if (x) picked.add(x.id); return Promise.resolve(x ? { id: x.id, name: x.name } : null); }
+        if (op === 'connect' && l) later(() => { if (o.forget && !picked.has(l.id)) return cb({ ev: 'needpick', id: l.id }); if (l.off) return cb({ ev: 'disconnected', id: l.id, why: 'nem található' }); l.up = true; cb({ ev: 'connected', id: l.id }); }, o.connect);
         if (op === 'disconnect' && l) l.up = false;
         if (op === 'write' && l && l.up && !l.off) {
           const b = C.unhex(m.hex); self.log.push([l.id, m.hex]);

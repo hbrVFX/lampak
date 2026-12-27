@@ -50,7 +50,7 @@
           c.chain = c.chain.then(() => c.dead ? 0 : limit(c.ctl.writeValueWithoutResponse ? c.ctl.writeValueWithoutResponse(b) : c.ctl.writeValue(b), 2000, 'írás')).catch(() => {});
         }
         if (op === 'pick') { // a böngésző saját listáját nyitja meg; csak koppintásból hívható
-          try { const d = await navigator.bluetooth.requestDevice({ filters: PRE, optionalServices: [SVC] }); if (!d || !d.name) return null; dev[d.name] = d; return { id: d.name, name: d.name }; }
+          try { const d = await navigator.bluetooth.requestDevice({ filters: m.exact ? [{ namePrefix: m.name }] : PRE, optionalServices: [SVC] }); if (!d || !d.name) return null; dev[d.name] = d; return { id: d.name, name: d.name }; }
           catch (e) { if (e && (e.name === 'NotFoundError' || e.name === 'AbortError')) return null; throw e; } // bezárta a listát
         }
       }

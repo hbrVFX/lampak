@@ -5,17 +5,17 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="robots" content="noindex">
-<meta name="theme-color" content="#dfeefb">
+<meta name="theme-color" content="#d9edfd">
 <script>
   // a sötét mód még az első kirajzolás előtt beáll
   (function () {
     var q = matchMedia('(prefers-color-scheme: dark)');
-    window.setTheme = function () { var t = localStorage.getItem('lampak-mod') || 'auto', d = t === 'sotet' || (t === 'auto' && q.matches); document.documentElement.dataset.mode = d ? 'sotet' : 'vilagos'; document.querySelector('meta[name=theme-color]').content = d ? '#16202c' : '#dfeefb'; };
+    window.setTheme = function () { var t = localStorage.getItem('lampak-mod') || 'auto', d = t === 'sotet' || (t === 'auto' && q.matches); document.documentElement.dataset.mode = d ? 'sotet' : 'vilagos'; document.querySelector('meta[name=theme-color]').content = d ? '#131b2b' : '#d9edfd'; };
     setTheme(); if (q.addEventListener) q.addEventListener('change', setTheme);
   })();
 </script>
 <title>Lámpák</title>
-<link rel="stylesheet" href="style.css?v=0.2.0">
+<link rel="stylesheet" href="style.css?v=0.3.0">
 </head>
 <body>
 <main id="page"></main>
@@ -23,9 +23,9 @@
 <div id="shade"></div>
 <section id="sheet" role="dialog" aria-modal="true"></section>
 <div id="toast" role="status"></div>
-<script src="core.js?v=0.2.0"></script>
-<script src="ble.js?v=0.2.0"></script>
-<script src="sim.js?v=0.2.0"></script>
-<script src="app.js?v=0.2.0"></script>
+<script src="core.js?v=0.3.0"></script>
+<script src="ble.js?v=0.3.0"></script>
+<script src="sim.js?v=0.3.0"></script>
+<script src="app.js?v=0.3.0"></script>
 </body>
 </html>
